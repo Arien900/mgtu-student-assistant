@@ -1,0 +1,22 @@
+# Секреты
+.env
+*.key
+secrets/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Модели и индексы (большие файлы)
+models/
+*.gguf
+*.bin
+index/
+chroma/
+
+# IDE / ОС
+.idea/
+.vscode/
+.DS_Store
