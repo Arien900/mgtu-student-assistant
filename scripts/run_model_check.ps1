@@ -1,4 +1,4 @@
-# Замер моделей на CPU одной командой (Windows PowerShell).
+﻿# Замер моделей на CPU одной командой (Windows PowerShell).
 # Нужно: Python 3.11+ и запущенная Ollama (https://ollama.com/download).
 #
 # Из корня репозитория:
