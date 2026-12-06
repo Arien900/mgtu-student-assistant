@@ -70,6 +70,11 @@ def answer(question: str) -> dict:
 ```
 Модуль QA строит все метрики по этому контракту, поэтому поля не меняем без согласования.
 
+Реализация: `src/assistant.py`. На этапе каркаса `answer()` возвращает заглушку, но все поля уже
+заполняются по контракту (`refused=False`, пустые `sources`/`retrieved`), поэтому скрипт прогона
+benchmark можно писать параллельно. Каждый вызов дописывается в `logs/answers.jsonl` (FR-8).
+Статус согласования с QA: TODO (подтверждение Леры).
+
 ### Формат строки benchmark
 См. `benchmark/README.md` (создаёт QA): `id, question, category, in_kb (yes/no), reference_answer_or_criteria,
 expected_doc_id, expected_chunk_ids, retrieved_chunk_ids, bot_answer, correct, faithful, hallucination, refusal_ok`.
@@ -89,4 +94,8 @@ expected_doc_id, expected_chunk_ids, retrieved_chunk_ids, bot_answer, correct, f
 ## Журнал архитектурных решений (заполнять)
 | Дата | Решение | Альтернативы | Обоснование | Кто принял |
 |---|---|---|---|---|
+| 2026-12-07 | Связь с ВК через Bots Long Poll API, запросы `requests` без сторонней VK-библиотеки | `vkbottle`, `vk_api`, Callback API | Не нужны открытые порты и белый IP; меньше зависимостей; полный контроль над переподключением и ошибками | Влад |
+| 2026-12-07 | Модели запускаются в Ollama, только CPU (`num_gpu=0`) | llama-cpp-python, sentence-transformers | Простая установка на Windows, LLM и эмбеддинги в одном локальном сервисе | Влад (предложение, подтвердить замером) |
+| 2026-12-07 | Кандидаты: эмбеддинги `bge-m3`; LLM `qwen2.5:3b` vs `qwen2.5:7b` | `multilingual-e5`, Qwen3, Llama, Gemma | Русский язык, размер под CPU; итог по `docs/experiments.md` | Влад (предложение) |
+| 2026-12-07 | Реплики бота хранятся в `config/messages.yaml` | `src/messages.py` с текстами | Тексты правятся без изменения кода | Влад |
 | TODO | | | | |
