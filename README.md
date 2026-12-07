@@ -22,14 +22,20 @@
 | `src/` | Исходный код бота и RAG |
 | `tests/` | Тесты |
 
-## Быстрый старт (TODO: заполнить после выбора стека)
-1. Клонировать репозиторий.
-2. Создать окружение и установить зависимости: `pip install -r requirements.txt`.
-3. Скопировать `.env.example` в `.env` и заполнить значения (токен ВК не хранить в Git).
-4. Построить индекс базы знаний: TODO.
-5. Запустить бота: TODO.
-
-Инструкция по созданию тестового сообщества ВК: TODO (`docs/vk_setup.md`).
+## Быстрый старт (предварительно, полная инструкция будет к 18 декабря)
+1. Python 3.11+, [Ollama](https://ollama.com/download) (для этапа RAG; для каркаса бота не нужна).
+2. Установить зависимости:
+   ```bash
+   python -m venv .venv
+   .venv\Scripts\activate            # Windows (Linux/macOS: source .venv/bin/activate)
+   pip install -r requirements.txt
+   ```
+3. Скопировать `.env.example` в `.env`, вписать токен и ID сообщества: [`docs/vk_setup.md`](docs/vk_setup.md).
+4. Запустить бота в ВК: `python -m src.vk_bot`
+   или в консоли без ВК: `python -m src.console_chat`.
+5. Проверить модели на CPU: `python scripts/check_models.py --pull` (см. [`docs/experiments.md`](docs/experiments.md)).
+6. Тесты: `pip install -r requirements-dev.txt`, затем `python -m pytest -q`.
+7. Построить индекс базы знаний: TODO (этап до 11 декабря).
 
 ## Команда
 См. `docs/07_roles.md`.

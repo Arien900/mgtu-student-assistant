@@ -20,3 +20,7 @@ chroma/
 .idea/
 .vscode/
 .DS_Store
+
+# Логи бота (могут содержать вопросы пользователей)
+logs/
+.pytest_cache/
