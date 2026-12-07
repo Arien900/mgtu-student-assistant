@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import random
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
@@ -26,6 +27,11 @@ API_URL = "https://api.vk.com/method/"
 VK_MESSAGE_LIMIT = 4096  # максимальная длина одного сообщения ВК
 SAFE_CHUNK = 4000        # режем с запасом
 LONGPOLL_WAIT = 25       # секунд ожидания событий на сервере ВК
+TYPING_INTERVAL = 5      # как часто продлевать «печатает», пока модель думает
+MAX_QUEUE = 20           # больше вопросов в очереди не берём, просим написать позже
+# Временные ошибки VK API: ждём и повторяем (1 неизвестная, 6 слишком много запросов,
+# 9 флуд-контроль, 10 внутренняя ошибка сервера ВК)
+RETRYABLE_VK_ERRORS = {1, 6, 9, 10}
 
 log = logging.getLogger("vk_bot")
 
@@ -86,20 +92,32 @@ class VkBot:
         cfg: Settings,
         answer_fn: Callable[[str], dict[str, Any]] = answer,
         session: requests.Session | None = None,
+        send_session: requests.Session | None = None,
     ):
         self.cfg = cfg
         self.answer_fn = answer_fn
-        self.http = session or requests.Session()
+        # requests.Session не потокобезопасна, поэтому у каждого потока своя сессия:
+        # poll_http — главный поток (Long Poll, getLongPollServer, ответ «очередь занята»),
+        # send_http — рабочий поток (ответы и индикатор «печатает»).
+        self.poll_http = session or requests.Session()
+        self.send_http = send_session or session or requests.Session()
         self.server = self.key = self.ts = None
         # LLM на CPU обрабатывает запросы по одному; очередь не блокирует опрос ВК.
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="answer")
+        self._pending = 0  # вопросов в работе и в очереди
+        self._pending_lock = threading.Lock()
+        self.typing_interval = TYPING_INTERVAL
+        self.max_queue = MAX_QUEUE
+        self.sleep = time.sleep  # подменяется в тестах
 
     # ---------- VK API ----------
-    def api(self, method: str, **params: Any) -> Any:
+    def api(self, method: str, *, http: requests.Session | None = None, **params: Any) -> Any:
         params.update(access_token=self.cfg.vk_group_token, v=self.cfg.vk_api_version)
-        resp = self.http.post(API_URL + method, data=params, timeout=30)
+        resp = (http or self.poll_http).post(API_URL + method, data=params, timeout=30)
         resp.raise_for_status()
         data = resp.json()
+        if not isinstance(data, dict):
+            raise ValueError(f"Неожиданный ответ VK API: {str(data)[:200]}")
         if "error" in data:
             err = data["error"]
             raise VkApiError(int(err.get("error_code", 0)), str(err.get("error_msg", "")))
@@ -111,17 +129,35 @@ class VkBot:
         if not keep_ts or self.ts is None:
             self.ts = info["ts"]
 
-    def send(self, peer_id: int, text: str) -> None:
+    def send(self, peer_id: int, text: str, *, http: requests.Session | None = None) -> None:
         for part in split_message(text) or [msg("error")]:
-            self.api("messages.send", peer_id=peer_id, message=part, random_id=random.randint(1, 2**31 - 1))
+            self.api(
+                "messages.send",
+                http=http or self.send_http,
+                peer_id=peer_id,
+                message=part,
+                random_id=random.randint(1, 2**31 - 1),
+            )
 
     def typing(self, peer_id: int) -> None:
         try:
-            self.api("messages.setActivity", peer_id=peer_id, type="typing")
+            self.api("messages.setActivity", http=self.send_http, peer_id=peer_id, type="typing")
         except Exception:  # индикатор «печатает» необязателен
             pass
 
+    def _keep_typing(self, peer_id: int, done: threading.Event) -> None:
+        """Продлевать «печатает», пока готовится ответ (сам индикатор гаснет через ~5-10 с)."""
+        while not done.wait(self.typing_interval):
+            self.typing(peer_id)
+
     # ---------- Обработка ----------
+    def _process_queued(self, message: dict[str, Any]) -> None:
+        try:
+            self.handle_message(message)
+        finally:
+            with self._pending_lock:
+                self._pending -= 1
+
     def handle_message(self, message: dict[str, Any]) -> None:
         peer_id = message.get("peer_id") or message.get("from_id")
         if not peer_id:
@@ -132,7 +168,14 @@ class VkBot:
                 reply = msg("non_text_message")
             else:
                 self.typing(peer_id)
-                reply = format_reply(self.answer_fn(text))
+                done = threading.Event()
+                keeper = threading.Thread(target=self._keep_typing, args=(peer_id, done), daemon=True)
+                keeper.start()
+                try:
+                    reply = format_reply(self.answer_fn(text))
+                finally:
+                    done.set()
+                    keeper.join()  # дальше send_http использует только этот поток
         except Exception:
             log.exception("Ошибка при формировании ответа")
             reply = msg("error")
@@ -142,24 +185,46 @@ class VkBot:
         except Exception:
             log.exception("Не удалось отправить сообщение peer_id=%s", peer_id)
 
+    def _notify(self, peer_id: Any, text: str) -> None:
+        """Быстрый служебный ответ из главного потока (через его собственную сессию)."""
+        if not peer_id:
+            return
+        try:
+            self.send(peer_id, text, http=self.poll_http)
+        except Exception:
+            log.exception("Не удалось отправить служебное сообщение peer_id=%s", peer_id)
+
     def process_updates(self, updates: list[dict[str, Any]]) -> None:
         for upd in updates:
-            if upd.get("type") != "message_new":
+            if not isinstance(upd, dict) or upd.get("type") != "message_new":
                 continue
             message = (upd.get("object") or {}).get("message") or {}
             if message.get("out"):
                 continue
             log.info("Входящее сообщение от %s: %r", message.get("from_id"), (message.get("text") or "")[:80])
-            self.pool.submit(self.handle_message, message)
+            peer_id = message.get("peer_id") or message.get("from_id")
+            with self._pending_lock:
+                ahead = self._pending
+                if ahead < self.max_queue:
+                    self._pending += 1
+            if ahead >= self.max_queue:
+                log.warning("Очередь заполнена (%d), вопрос от %s отклонён", ahead, peer_id)
+                self._notify(peer_id, msg("busy"))
+                continue
+            if ahead > 0:
+                self._notify(peer_id, msg("queued", position=ahead + 1))
+            self.pool.submit(self._process_queued, message)
 
     def poll_once(self) -> None:
-        resp = self.http.get(
+        resp = self.poll_http.get(
             self.server,
             params={"act": "a_check", "key": self.key, "ts": self.ts, "wait": LONGPOLL_WAIT},
             timeout=LONGPOLL_WAIT + 10,
         )
         resp.raise_for_status()
-        data = resp.json()
+        data = resp.json()  # битый JSON -> ValueError, обрабатывается в run()
+        if not isinstance(data, dict):
+            raise ValueError(f"Неожиданный ответ Long Poll: {str(data)[:200]}")
         failed = data.get("failed")
         if failed == 1:          # история устарела: берём новый ts
             self.ts = data["ts"]
@@ -171,22 +236,33 @@ class VkBot:
             self.ts = data.get("ts", self.ts)
             self.process_updates(data.get("updates") or [])
 
-    def run(self) -> None:
+    def run(self, should_stop: Callable[[], bool] = lambda: False) -> None:
         self.refresh_server()
         log.info("Бот запущен (сообщество %s). Остановка: Ctrl+C", self.cfg.vk_group_id)
         backoff = 1
-        while True:
+        while not should_stop():
             try:
                 self.poll_once()
                 backoff = 1
+                continue
             except requests.RequestException as exc:
                 log.warning("Сеть недоступна (%s). Повтор через %d с", exc, backoff)
-                time.sleep(backoff)
-                backoff = min(backoff * 2, 60)
-                try:
-                    self.refresh_server(keep_ts=True)
-                except Exception:
-                    pass
+            except (ValueError, KeyError, TypeError) as exc:
+                log.warning("Некорректный ответ сервера ВК (%s: %s). Повтор через %d с",
+                            type(exc).__name__, exc, backoff)
+            except VkApiError as exc:
+                if exc.code not in RETRYABLE_VK_ERRORS:
+                    raise  # ошибка настройки (токен, права): перезапуск не поможет
+                log.warning("Временная ошибка ВК (%s). Повтор через %d с", exc, backoff)
+            self.sleep(backoff)
+            backoff = min(backoff * 2, 60)
+            try:
+                self.refresh_server(keep_ts=True)
+            except VkApiError as exc:
+                if exc.code not in RETRYABLE_VK_ERRORS:
+                    raise
+            except Exception:
+                pass
 
 
 def check_config(cfg: Settings) -> list[str]:
