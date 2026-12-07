@@ -113,3 +113,101 @@ def test_long_answer_is_split():
     bot = VkBot(settings, answer_fn=lambda q: {"answer": "слово " * 1500, "sources": []}, session=s)
     bot.handle_message({"peer_id": 7, "text": "вопрос"})
     assert len(s.sent) == 3
+
+
+# ---------- Замечания ревью PR #1 ----------
+
+class BrokenJsonResp(FakeResp):
+    def json(self):
+        raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+
+def test_answer_log_goes_to_tmp(isolated_log_dir):
+    answer("привет")
+    log_file = isolated_log_dir / "answers.jsonl"
+    assert log_file.exists() and "привет" in log_file.read_text(encoding="utf-8")
+
+
+class ScriptedPollSession(FakeSession):
+    """Long Poll отдаёт заранее заданные объекты ответа (в т.ч. битые)."""
+
+    def get(self, url, params=None, timeout=None):
+        return self.poll_responses.pop(0)
+
+
+def test_run_survives_broken_json():
+    msg_event = {"type": "message_new", "object": {"message": {"peer_id": 5, "text": "привет"}}}
+    s = ScriptedPollSession([
+        BrokenJsonResp(None),                         # сервер вернул не JSON
+        FakeResp(["не", "словарь"]),                  # JSON, но неожиданного вида
+        FakeResp({"ts": "12", "updates": [msg_event]}),
+    ])
+    bot = _bot(s)
+    bot.sleep = lambda sec: None
+    bot.run(should_stop=lambda: not s.poll_responses)
+    bot.pool.shutdown(wait=True)
+    assert bot.ts == "12"
+    assert len(s.sent) == 1 and "Магни" in s.sent[0]["message"]
+
+
+def test_run_retries_temporary_vk_error_but_stops_on_bad_token():
+    from src.vk_bot import VkApiError
+
+    bot = _bot(FakeSession([]))
+    bot.sleep = lambda sec: None
+    errors = [VkApiError(10, "Internal server error"), VkApiError(5, "User authorization failed")]
+
+    def poll():
+        raise errors.pop(0)
+
+    bot.poll_once = poll
+    try:
+        bot.run()
+    except VkApiError as exc:
+        assert exc.code == 5
+    else:
+        raise AssertionError("ошибка токена должна останавливать бота")
+    assert not errors  # временную ошибку 10 бот пережил и опросил ещё раз
+
+
+def test_separate_sessions_by_default():
+    bot = VkBot(settings)
+    assert bot.poll_http is not bot.send_http
+    bot.pool.shutdown()
+
+
+def test_typing_kept_alive_during_long_answer():
+    import time
+
+    s = FakeSession([])
+
+    def slow_answer(q):
+        time.sleep(0.35)
+        return {"answer": "готово", "sources": []}
+
+    bot = VkBot(settings, answer_fn=slow_answer, session=s)
+    bot.typing_interval = 0.1
+    bot.handle_message({"peer_id": 7, "text": "вопрос"})
+    assert s.calls.count("messages.setActivity") >= 3  # первый + продления
+    assert s.calls[-1] == "messages.send"  # после отправки «печатает» больше не шлём
+
+
+def test_queue_notice_and_limit():
+    import threading
+
+    s = FakeSession([])
+    release = threading.Event()
+    bot = VkBot(settings, answer_fn=lambda q: release.wait(5) and {"answer": "ок", "sources": []}, session=s)
+    bot.max_queue = 2
+
+    def event(peer):
+        return {"type": "message_new", "object": {"message": {"peer_id": peer, "text": "вопрос"}}}
+
+    bot.process_updates([event(1), event(2), event(3)])
+    texts = {d["peer_id"]: d["message"] for d in s.sent}
+    assert 1 not in texts                      # первый сразу в работе, без уведомления
+    assert "2-й в очереди" in texts[2]         # второй узнаёт, что ждёт
+    assert "через пару минут" in texts[3]      # третий не влез в очередь
+    release.set()
+    bot.pool.shutdown(wait=True)
+    assert bot._pending == 0
