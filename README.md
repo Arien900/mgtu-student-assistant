@@ -34,7 +34,7 @@
 4. Запустить бота в ВК: `python -m src.vk_bot`
    или в консоли без ВК: `python -m src.console_chat`.
 5. Проверить модели на CPU: `python scripts/check_models.py --pull` (см. [`docs/experiments.md`](docs/experiments.md)).
-6. Тесты: `python -m pytest -q`.
+6. Тесты: `pip install -r requirements-dev.txt`, затем `python -m pytest -q`.
 7. Построить индекс базы знаний: TODO (этап до 11 декабря).
 
 ## Команда
