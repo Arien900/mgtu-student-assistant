@@ -70,7 +70,7 @@ def load_settings() -> Settings:
         kb_version=os.getenv("KB_VERSION", "v0").strip() or "v0",
         ollama_url=(os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").strip() or "http://127.0.0.1:11434").rstrip("/"),
         embedding_model=os.getenv("EMBEDDING_MODEL", "bge-m3").strip() or "bge-m3",
-        llm_model=os.getenv("LLM_MODEL", "qwen2.5:3b").strip() or "qwen2.5:3b",
+        llm_model=os.getenv("LLM_MODEL", "qwen2.5:7b").strip() or "qwen2.5:7b",
         llm_timeout_s=_int("LLM_TIMEOUT_S", 60),
         llm_num_ctx=_int("LLM_NUM_CTX", 4096),
         llm_num_threads=_int("LLM_NUM_THREADS", 0),
