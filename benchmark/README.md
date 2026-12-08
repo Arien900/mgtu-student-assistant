@@ -1,12 +1,40 @@
-# Benchmark (заполняет QA)
+# Benchmark
 
-Файл сценариев: `benchmark/scenarios.csv` (TODO). Минимум 100 сценариев.
+Файл сценариев: `benchmark/scenarios.csv`. Цель: не менее 100 сценариев (сейчас 8 черновых, см. статус в `README.md`).
+Методика оценки (что считать фрагментом, как размечается релевантность, k, метрики, правила `correct` / `faithful` /
+`hallucination` / `refusal_ok`) описана в [`docs/evaluation_method.md`](../docs/evaluation_method.md). Здесь только формат файла.
 
-Колонки: `id, question, category, in_kb, reference_answer_or_criteria, expected_doc_id, expected_chunk_ids,
+## Колонки
+`id, question, category, in_kb, reference_answer_or_criteria, expected_doc_id, expected_chunk_ids,
 retrieved_chunk_ids, bot_answer, refused, correct, faithful, hallucination, refusal_ok, notes`
 
-Категории: `area_<название области>`, `paraphrase`, `ambiguous`, `needs_chunk_search`, `not_in_kb`,
-`off_topic`, `insufficient_or_conflict`.
+- Колонки составления (`id` ... `expected_chunk_ids`) заполняет автор вопроса по источнику, а не по ответу нейросети.
+- Колонки прогона (`retrieved_chunk_ids`, `bot_answer`, `refused`) заполняет скрипт прогона.
+- Колонки разметки (`correct`, `faithful`, `hallucination`, `refusal_ok`) заполняет QA после прогона.
+- Несколько `chunk_id` в одной ячейке разделяются `;` без пробелов.
 
-Методика оценки (TODO): определение релевантности, значение k, правила оценки correct/faithful/hallucination,
-кто и как проверяет, порядок разметки разными людьми.
+## Категории
+`area_<область>` (10 областей), `paraphrase`, `ambiguous`, `needs_chunk_search`, `not_in_kb`, `off_topic`,
+`insufficient_or_conflict`.
+
+## Предлагаемое распределение 100 сценариев (предложение лида, QA вправе изменить)
+| Категория | Сценариев | Комментарий |
+|---|---|---|
+| `area_*` | 40 (по 4 на область) | прямые вопросы по базе |
+| `paraphrase` | 15 | переформулировки вопросов из `area_*` |
+| `needs_chunk_search` | 10 | ответ в одном конкретном фрагменте среди похожих |
+| `ambiguous` | 8 | см. решение по оценке в `docs/03_architecture.md` |
+| `not_in_kb` | 15 | вопросы о МГТУ, ответа нет в версии базы; отсутствие проверено |
+| `off_topic` | 7 | не про МГТУ |
+| `insufficient_or_conflict` | 5 | данных мало или источники расходятся |
+| **Итого** | **100** | отказов около четверти: достаточно, чтобы доля галлюцинаций была не случайной |
+
+Вопросы категории `not_in_kb` удобно брать из независимого списка вопросов студентов (см. метрику полноты базы
+в `docs/01_task_and_scope.md`): те из них, на которые база не отвечает, одновременно дают и пробелы базы, и сценарии отказа.
+
+## Правила
+1. Каждому сценарию `in_kb=no` перед прогоном подтверждается отсутствие ответа в данной версии базы (`KB_VERSION`),
+   в `notes` записывается, где искали.
+2. Результаты привязаны к `kb_version` и `TOP_K` прогона. Файл с результатами финального прогона не перезаписывается:
+   копия сохраняется как `benchmark/results_<kb_version>_<дата>.csv`.
+3. Эталоны проверяет второй человек (см. раздел 8 методики).
