@@ -51,6 +51,8 @@ flowchart LR
 `stipendii`, `practice_career`, `services`, `student_life` (расширяется по согласованию).
 `status`: `actual` или `archive`.
 
+Поле `published_date` содержит дату публикации в формате `YYYY-MM-DD`. Пустая строка `""` означает, что дата публикации неизвестна. Дата просмотра хранится отдельно в `accessed_date`.
+
 ### Контракт функции ответа
 ```python
 def answer(question: str) -> dict:

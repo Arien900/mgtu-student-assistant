@@ -1,4 +1,4 @@
-"""Build the UTF-8 knowledge base from the source register and local cards."""
+"""Сборка базы знаний в UTF-8 из реестра источников и локальных карточек."""
 
 import csv
 import json
@@ -20,7 +20,7 @@ def build_chunks():
         for source in csv.DictReader(stream):
             doc_id = source["doc_id"]
             if doc_id in seen_sources:
-                raise ValueError(f"Duplicate doc_id: {doc_id}")
+                raise ValueError(f"Повторяющийся идентификатор документа: {doc_id}")
             seen_sources.add(doc_id)
             if source["status"] != "actual" or not source["local_path"]:
                 continue
@@ -28,7 +28,7 @@ def build_chunks():
             card = (ROOT / source["local_path"]).read_text(encoding="utf-8")
             _, marker, body = card.partition("\n## Содержание\n")
             if not marker or not body.strip():
-                raise ValueError(f"Missing card content: {doc_id}")
+                raise ValueError(f"В карточке отсутствует содержание: {doc_id}")
 
             for number, paragraph in enumerate(body.strip().split("\n\n"), start=1):
                 text = " ".join(paragraph.split())
@@ -36,7 +36,7 @@ def build_chunks():
                     continue
                 normalized = text.casefold()
                 if normalized in seen_texts:
-                    raise ValueError(f"Duplicate chunk text: {doc_id}-{number:02d}")
+                    raise ValueError(f"Повторяющийся текст фрагмента: {doc_id}-{number:02d}")
                 seen_texts.add(normalized)
                 chunks.append(
                     {
@@ -59,4 +59,4 @@ if __name__ == "__main__":
     chunks = build_chunks()
     payload = "".join(json.dumps(chunk, ensure_ascii=False) + "\n" for chunk in chunks)
     OUTPUT.write_text(payload, encoding="utf-8", newline="\n")
-    print(f"{len(chunks)} chunks")
+    print(f"Число фрагментов: {len(chunks)}")
