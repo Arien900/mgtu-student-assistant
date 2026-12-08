@@ -97,10 +97,14 @@ benchmark можно писать параллельно. Каждый вызо�
    (например, «бот просит уточнить институт или называет оба варианта»). Для `insufficient_or_conflict`: бот должен либо
    сообщить о нехватке данных, либо показать оба источника и указать на противоречие (FR-6); критерий пишется в эталоне.
    Эти два пункта требуют правки раздела 5 в `docs/evaluation_method.md`.
+9. **Дата обновления в фрагменте (предложение для Ванессы и Влада)**: в реестре `data/sources.csv` есть колонка `updated_date`,
+   а в `chunks.jsonl` её нет. Например, у стипендий `published_date` 2014-05-28, а страница обновлена 21.09.2026, и эта дата
+   есть только внутри текста. Добавить поле `updated_date` (пустая строка, если неизвестна), чтобы актуальность проверялась
+   автоматически. Затронет `scripts/build_kb.py`, `tests/test_kb.py` (набор `FIELDS`) и формат выше.
 
 ### Формат строки benchmark
 См. `benchmark/README.md` (создаёт QA): `id, question, category, in_kb (yes/no), reference_answer_or_criteria,
-expected_doc_id, expected_chunk_ids, retrieved_chunk_ids, bot_answer, correct, faithful, hallucination, refusal_ok`.
+expected_doc_id, expected_chunk_ids, retrieved_chunk_ids, bot_answer, refused, correct, faithful, hallucination, refusal_ok, notes`.
 
 ## Кандидаты стека (подтвердить экспериментом, зафиксировать версии)
 | Часть | Кандидаты | Критерий выбора |
