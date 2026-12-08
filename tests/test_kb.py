@@ -1,0 +1,76 @@
+"""Проверки базы знаний v0: формат фрагментов по docs/03_architecture.md."""
+import csv
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+CHUNKS = ROOT / "data" / "processed" / "chunks.jsonl"
+SOURCES = ROOT / "data" / "sources.csv"
+FACTS = ROOT / "docs" / "kb_facts_for_qa.md"
+
+FIELDS = {
+    "chunk_id", "doc_id", "text", "title", "source_url", "area",
+    "accessed_date", "published_date", "status", "kb_version",
+}
+AREAS = {
+    "structure", "staff", "campus", "schedule", "study_process",
+    "documents", "stipendii", "practice_career", "services", "student_life",
+}
+
+
+@pytest.fixture(scope="module")
+def chunks():
+    with CHUNKS.open(encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh if line.strip()]
+
+
+def test_fields_and_values(chunks):
+    assert chunks, "chunks.jsonl пустой"
+    for c in chunks:
+        assert set(c) == FIELDS, c["chunk_id"]
+        assert c["area"] in AREAS, c["chunk_id"]
+        assert c["status"] == "actual", c["chunk_id"]
+        assert c["kb_version"] == "v0", c["chunk_id"]
+        assert c["text"].strip() and c["title"].strip(), c["chunk_id"]
+        assert c["source_url"].startswith("https://"), c["chunk_id"]
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", c["accessed_date"]), c["chunk_id"]
+        assert c["published_date"] == "" or re.fullmatch(r"\d{4}-\d{2}-\d{2}", c["published_date"]), c["chunk_id"]
+        assert c["chunk_id"].startswith(c["doc_id"] + "-"), c["chunk_id"]
+
+
+def test_ids_and_texts_unique(chunks):
+    ids = [c["chunk_id"] for c in chunks]
+    texts = [c["text"].casefold() for c in chunks]
+    assert len(ids) == len(set(ids))
+    assert len(texts) == len(set(texts))
+
+
+def test_chunks_match_registry(chunks):
+    with SOURCES.open(encoding="utf-8-sig", newline="") as fh:
+        registry = {row["doc_id"]: row for row in csv.DictReader(fh)}
+    for c in chunks:
+        row = registry[c["doc_id"]]
+        assert row["status"] == "actual" and row["local_path"], c["chunk_id"]
+        assert (ROOT / row["local_path"]).exists(), c["chunk_id"]
+        for key in ("area", "title", "source_url", "accessed_date"):
+            assert c[key] == row[key], (c["chunk_id"], key)
+
+
+def test_facts_reference_existing_chunks(chunks):
+    known = {c["chunk_id"] for c in chunks}
+    used = set(re.findall(r"`([a-z]+-\d{4}-\d{2})`", FACTS.read_text(encoding="utf-8")))
+    assert used, "в kb_facts_for_qa.md нет идентификаторов"
+    assert used <= known, sorted(used - known)
+
+
+def test_rebuild_is_identical():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("build_kb", ROOT / "scripts" / "build_kb.py")
+    build_kb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build_kb)
+    rebuilt = "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in build_kb.build_chunks())
+    assert rebuilt == CHUNKS.read_text(encoding="utf-8")
