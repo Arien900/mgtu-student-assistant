@@ -1,6 +1,6 @@
 # Benchmark
 
-Файл сценариев: `benchmark/scenarios.csv`. Цель: не менее 100 сценариев (сейчас 8 черновых, см. статус в `README.md`).
+Файл сценариев: `benchmark/scenarios.csv`. Цель: не менее 100 сценариев (сейчас 40 черновых, см. статус в `README.md`).
 Методика оценки (что считать фрагментом, как размечается релевантность, k, метрики, правила `correct` / `faithful` /
 `hallucination` / `refusal_ok`) описана в [`docs/evaluation_method.md`](../docs/evaluation_method.md). Здесь только формат файла.
 
