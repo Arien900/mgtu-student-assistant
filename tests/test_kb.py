@@ -1,4 +1,4 @@
-"""Проверки базы знаний v0: формат фрагментов по docs/03_architecture.md."""
+"""Проверки базы знаний v0.1: формат фрагментов по docs/03_architecture.md."""
 import csv
 import json
 import re
@@ -13,7 +13,7 @@ FACTS = ROOT / "docs" / "kb_facts_for_qa.md"
 
 FIELDS = {
     "chunk_id", "doc_id", "text", "title", "source_url", "area",
-    "accessed_date", "published_date", "status", "kb_version",
+    "accessed_date", "published_date", "updated_date", "status", "kb_version",
 }
 AREAS = {
     "structure", "staff", "campus", "schedule", "study_process",
@@ -33,11 +33,12 @@ def test_fields_and_values(chunks):
         assert set(c) == FIELDS, c["chunk_id"]
         assert c["area"] in AREAS, c["chunk_id"]
         assert c["status"] == "actual", c["chunk_id"]
-        assert c["kb_version"] == "v0", c["chunk_id"]
+        assert c["kb_version"] == "v0.1", c["chunk_id"]
         assert c["text"].strip() and c["title"].strip(), c["chunk_id"]
         assert c["source_url"].startswith("https://"), c["chunk_id"]
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", c["accessed_date"]), c["chunk_id"]
-        assert c["published_date"] == "" or re.fullmatch(r"\d{4}-\d{2}-\d{2}", c["published_date"]), c["chunk_id"]
+        for field in ("published_date", "updated_date"):
+            assert c[field] == "" or re.fullmatch(r"\d{4}-\d{2}-\d{2}", c[field]), (c["chunk_id"], field)
         assert c["chunk_id"].startswith(c["doc_id"] + "-"), c["chunk_id"]
 
 
@@ -55,7 +56,7 @@ def test_chunks_match_registry(chunks):
         row = registry[c["doc_id"]]
         assert row["status"] == "actual" and row["local_path"], c["chunk_id"]
         assert (ROOT / row["local_path"]).exists(), c["chunk_id"]
-        for key in ("area", "title", "source_url", "accessed_date"):
+        for key in ("area", "title", "source_url", "accessed_date", "published_date", "updated_date"):
             assert c[key] == row[key], (c["chunk_id"], key)
 
 
