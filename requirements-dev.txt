@@ -1,3 +1,4 @@
 # Зависимости для разработки и тестов (боту в работе не нужны)
 -r requirements.txt
 pytest>=8,<9
+psutil>=5.9  # чтобы scripts/check_models.py записывал объём ОЗУ
