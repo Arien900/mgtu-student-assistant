@@ -1,0 +1,128 @@
+{
+  "hardware": {
+    "os": "Windows-11-10.0.26200-SP0",
+    "cpu": "Intel64 Family 6 Model 151 Stepping 2, GenuineIntel",
+    "logical_cpus": 20,
+    "python": "3.14.6",
+    "ram_gb": null
+  },
+  "ollama": "0.40.21",
+  "embeddings": [
+    {
+      "model": "bge-m3",
+      "dim": 1024,
+      "first_call_s": 4.33,
+      "ms_per_passage": 29.2,
+      "ms_per_query": 24.4,
+      "top1_synthetic": "6/6",
+      "vram_bytes": 0
+    }
+  ],
+  "llm": [
+    {
+      "model": "qwen2.5:3b",
+      "load_and_first_reply_s": 1.7,
+      "gen_tokens_per_s": 26.2,
+      "prompt_tokens_per_s": 5463.0,
+      "median_answer_s": 1.3,
+      "max_answer_s": 2.4,
+      "vram_bytes": 0,
+      "refused_when_no_data": true,
+      "answered_when_data": true,
+      "samples": [
+        {
+          "case": "in_context",
+          "question": "Сколько дней делают справку об обучении и где её забрать?",
+          "answer": "Справку об обучении делают за три рабочих дня, её можно забрать в деканате с паспортом.",
+          "refused": false,
+          "seconds": 2.4
+        },
+        {
+          "case": "not_in_context",
+          "question": "Сколько стоит проживание в общежитии в месяц?",
+          "answer": "В базе нет данных по этому вопросу.",
+          "refused": true,
+          "seconds": 0.5
+        },
+        {
+          "case": "paraphrase",
+          "question": "Кому дают академическую стипендию?",
+          "answer": "Студентам, сдавшим все экзамены на «хорошо» и «отлично» без академических задолженностей.",
+          "refused": false,
+          "seconds": 1.5
+        }
+      ],
+      "_warmup_reply": "Привет"
+    },
+    {
+      "model": "qwen2.5:7b",
+      "load_and_first_reply_s": 3.5,
+      "gen_tokens_per_s": 12.0,
+      "prompt_tokens_per_s": 2582.0,
+      "median_answer_s": 2.8,
+      "max_answer_s": 5.1,
+      "vram_bytes": 0,
+      "refused_when_no_data": true,
+      "answered_when_data": true,
+      "samples": [
+        {
+          "case": "in_context",
+          "question": "Сколько дней делают справку об обучении и где её забрать?",
+          "answer": "Справка об обучении готовится за три рабочих дня и можно забрать в деканате с паспортом.",
+          "refused": false,
+          "seconds": 5.1
+        },
+        {
+          "case": "not_in_context",
+          "question": "Сколько стоит проживание в общежитии в месяц?",
+          "answer": "В базе нет данных по этому вопросу.",
+          "refused": true,
+          "seconds": 1.1
+        },
+        {
+          "case": "paraphrase",
+          "question": "Кому дают академическую стипендию?",
+          "answer": "Студентам, сдавшим все экзамены на «хорошо» и «отлично» без академических задолженностей.",
+          "refused": false,
+          "seconds": 3.4
+        }
+      ],
+      "_warmup_reply": "Приветствие"
+    },
+    {
+      "model": "qwen3:8b",
+      "load_and_first_reply_s": 3.7,
+      "gen_tokens_per_s": 10.6,
+      "prompt_tokens_per_s": 2298.3,
+      "median_answer_s": 3.2,
+      "max_answer_s": 5.8,
+      "vram_bytes": 0,
+      "refused_when_no_data": true,
+      "answered_when_data": true,
+      "samples": [
+        {
+          "case": "in_context",
+          "question": "Сколько дней делают справку об обучении и где её забрать?",
+          "answer": "Справка об обучении готовится три рабочих дня и её можно забрать в деканате с паспортом.",
+          "refused": false,
+          "seconds": 5.8
+        },
+        {
+          "case": "not_in_context",
+          "question": "Сколько стоит проживание в общежитии в месяц?",
+          "answer": "В базе нет данных по этому вопросу.",
+          "refused": true,
+          "seconds": 1.3
+        },
+        {
+          "case": "paraphrase",
+          "question": "Кому дают академическую стипендию?",
+          "answer": "Студентам, сдавшим все экзамены на «хорошо» и «отлично» без академических задолженностей.",
+          "refused": false,
+          "seconds": 3.9
+        }
+      ],
+      "_warmup_reply": "привет"
+    }
+  ]
+}

@@ -75,3 +75,12 @@ def test_rebuild_is_identical():
     spec.loader.exec_module(build_kb)
     rebuilt = "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in build_kb.build_chunks())
     assert rebuilt == CHUNKS.read_text(encoding="utf-8")
+
+
+def test_kb_version_is_consistent():
+    """Версия в сборке, в настройках по умолчанию и в .env.example должна совпадать."""
+    build = re.search(r'KB_VERSION = "([^"]+)"', (ROOT / "scripts" / "build_kb.py").read_text(encoding="utf-8")).group(1)
+    config = re.search(r'getenv\("KB_VERSION", "([^"]+)"', (ROOT / "src" / "config.py").read_text(encoding="utf-8")).group(1)
+    env = re.search(r"^KB_VERSION=(\S+)", (ROOT / ".env.example").read_text(encoding="utf-8"), re.M).group(1)
+    assert build == config == env, (build, config, env)
+
