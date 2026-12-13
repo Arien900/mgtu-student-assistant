@@ -1,10 +1,15 @@
 """Главная точка входа логики ассистента: функция answer().
 
-Формат результата зафиксирован в docs/03_architecture.md («Контракт функции ответа»).
-По нему QA (Лера) считает метрики, поэтому поля НЕ меняем без согласования.
+Формат результата зафиксирован в docs/03_architecture.md («Контракт функции ответа», пп. 1-9).
+По нему QA считает метрики, поэтому поля не меняем без согласования.
 
-Сейчас answer() — заглушка: поиск по базе и LLM ещё не подключены (подключает Влад). Структура ответа уже полностью соответствует контракту, чтобы
-скрипт прогона benchmark можно было писать параллельно.
+Путь вопроса:
+1. Служебные случаи (пустое, слишком длинное, приветствие): ответ без поиска.
+2. Поиск top-k по базе (src/retriever.py). retrieved заполняется всегда, даже при отказе.
+3. Если лучший score ниже RELEVANCE_THRESHOLD: отказ no_data без запуска LLM.
+4. Генерация по фрагментам с порогом (src/llm.py). Маркер модели -> отказ no_data / off_topic.
+5. Сбой поиска или LLM: refused=false, error заполнен. Если поиск успел найти фрагменты,
+   пользователь получает лучший из них с источником (режим «модель не успела»).
 """
 from __future__ import annotations
 
@@ -14,6 +19,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+from src import llm, retriever
 from src.config import settings
 from src.messages import msg
 
@@ -21,6 +27,14 @@ _GREETING_RE = re.compile(
     r"^\s*(начать|старт|start|привет\w*|здравствуй\w*|добрый\s+(день|вечер)|доброе\s+утро|hi|hello)[\s!.)]*$",
     re.IGNORECASE,
 )
+
+
+def _source(chunk: dict[str, Any]) -> dict[str, str]:
+    return {
+        "title": str(chunk.get("title") or ""),
+        "url": str(chunk.get("source_url") or ""),
+        "chunk_id": str(chunk["chunk_id"]),
+    }
 
 
 def _result(
@@ -43,6 +57,11 @@ def _result(
         "error": error,
         "kb_version": settings.kb_version,
         "latency_ms": int((time.perf_counter() - started) * 1000),
+        # п. 7 контракта: параметры прогона, чтобы он воспроизводился по одной строке лога
+        "llm_model": settings.llm_model,
+        "embedding_model": settings.embedding_model,
+        "top_k": settings.top_k,
+        "relevance_threshold": settings.relevance_threshold,
     }
 
 
@@ -60,8 +79,92 @@ def _log(question: str, result: dict[str, Any]) -> None:
         pass
 
 
+def _unique_by_url(sources: list[dict[str, str]]) -> list[dict[str, str]]:
+    seen, out = set(), []
+    for s in sources:
+        key = s["url"] or s["title"]
+        if key not in seen:
+            seen.add(key)
+            out.append(s)
+    return out
+
+
+def _fallback_text(chunk: dict[str, Any]) -> str:
+    """Лучший найденный фрагмент как ответ, если модель не смогла ответить."""
+    return f"{msg('llm_timeout_fallback')}\n\n{chunk['text'].strip()}"
+
+
+def _rewrite(q: str) -> str | None:
+    """Переписанный вопрос или None (сбой переписывания не мешает ответу)."""
+    try:
+        text = llm.rewrite_query(q, settings)
+    except llm.LLMError:
+        return None
+    return text if text and text.lower() != q.lower() else None
+
+
+def _rag(q: str, started: float) -> dict[str, Any]:
+    # --- поиск ---
+    try:
+        index = retriever.get_index(settings)
+        hits = index.search(q, settings.top_k, settings)
+        rewritten = None
+        if hits and hits[0].score < settings.query_rewrite_below:
+            # Разговорный вопрос: просим модель переписать его литературно и ищем ещё раз.
+            rewritten = _rewrite(q)
+            if rewritten:
+                again = index.search(rewritten, settings.top_k, settings)
+                if again and again[0].score > hits[0].score:
+                    hits = again
+    except retriever.RetrievalError as exc:
+        return _result(msg("error"), error=f"RetrievalError: {exc}", started=started)
+    retrieved = [h.as_retrieved() for h in hits]
+
+    # --- порог: отказ без запуска модели ---
+    context = [h for h in hits if h.score >= settings.relevance_threshold]
+    if not context:
+        return _result(msg("no_data"), refused=True, retrieved=retrieved, started=started)
+    context_chunks = [h.chunk for h in context]
+    context_ids = [c["chunk_id"] for c in context_chunks]
+
+    # --- генерация ---
+    try:
+        raw = llm.chat(llm.build_messages(q, context_chunks, rewritten), settings)
+    except llm.LLMError as exc:
+        best = context_chunks[0]
+        return _result(
+            _fallback_text(best),
+            sources=[_source(best)],
+            retrieved=retrieved,
+            context_chunk_ids=context_ids,
+            error=f"{type(exc).__name__}: {exc}",
+            started=started,
+        )
+
+    kind, rest = llm.split_marker(raw)
+    if kind == "off_topic":
+        return _result(msg("off_topic"), refused=True, retrieved=retrieved, context_chunk_ids=context_ids, started=started)
+    if kind == "no_data":
+        # Отказ по существу (п. 8 контракта): refused=true, sources пуст. Если модель нашла
+        # связанные сведения («где посмотреть»), показываем их вместе со ссылкой прямо в тексте.
+        text = msg("no_data")
+        hint = llm.strip_citations(rest)
+        if hint:
+            text = hint
+            links = [_source(context_chunks[n - 1]) for n in llm.cited_numbers(rest, len(context_chunks))]
+            if links:
+                lines = [f"• {s['title']} {s['url']}".rstrip() for s in _unique_by_url(links)]
+                text += "\n\n" + msg("see_also") + "\n" + "\n".join(lines)
+        return _result(text, refused=True, retrieved=retrieved, context_chunk_ids=context_ids, started=started)
+
+    cited = llm.cited_numbers(raw, len(context_chunks)) or [1]
+    sources = [_source(context_chunks[n - 1]) for n in cited]
+    text = llm.strip_citations(raw) or _fallback_text(context_chunks[0])
+    return _result(text, sources=sources, retrieved=retrieved, context_chunk_ids=context_ids, started=started)
+
+
 def answer(question: str) -> dict[str, Any]:
-    """Ответить на вопрос пользователя. Возвращает dict по контракту."""
+    """Ответить на вопрос пользователя. Возвращает dict по контракту. Исключения наружу не выходят."""
     started = time.perf_counter()
     q = (question or "").strip()
 
@@ -73,10 +176,15 @@ def answer(question: str) -> dict[str, Any]:
         elif _GREETING_RE.match(q):
             result = _result(msg("greeting"), started=started)
         else:
-            # TODO (до 11 декабря): поиск фрагментов -> проверка порога -> LLM -> источники.
-            result = _result(msg("stub", question=q[:200]), started=started)
+            result = _rag(q, started)
     except Exception as exc:  # бот не должен падать из-за одного вопроса
         result = _result(msg("error"), error=f"{type(exc).__name__}: {exc}", started=started)
 
     _log(q, result)
     return result
+
+
+def warm_up() -> None:
+    """Построить индекс заранее (при старте бота), чтобы первый пользователь не ждал."""
+    retriever.get_index(settings)
+    llm.warm_up(settings)
