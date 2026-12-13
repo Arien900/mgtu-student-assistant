@@ -89,6 +89,12 @@ def _unique_by_url(sources: list[dict[str, str]]) -> list[dict[str, str]]:
     return out
 
 
+def _looks_broken(text: str, chunks: list[dict[str, Any]]) -> bool:
+    norm = re.sub(r"[\W_]+", " ", text).strip().lower()
+    titles = {re.sub(r"[\W_]+", " ", str(c.get("title") or "")).strip().lower() for c in chunks}
+    return not norm or norm in titles
+
+
 def _fallback_text(chunk: dict[str, Any]) -> str:
     """Лучший найденный фрагмент как ответ, если модель не смогла ответить."""
     return f"{msg('llm_timeout_fallback')}\n\n{chunk['text'].strip()}"
@@ -123,7 +129,10 @@ def _rag(q: str, started: float) -> dict[str, Any]:
     # --- порог: отказ без запуска модели ---
     context = [h for h in hits if h.score >= settings.relevance_threshold]
     if not context:
-        return _result(msg("no_data"), refused=True, retrieved=retrieved, started=started)
+        # Отказ без генерации ответа. Короткая проверка темы (несколько токенов) решает, какую реплику
+        # показать: «нет данных» или «я про учёбу в МГТУ». Для метрик оба случая - refused=true.
+        kind = "no_data" if llm.is_on_topic(q, settings) else "off_topic"
+        return _result(msg(kind), refused=True, retrieved=retrieved, started=started)
     context_chunks = [h.chunk for h in context]
     context_ids = [c["chunk_id"] for c in context_chunks]
 
@@ -159,7 +168,11 @@ def _rag(q: str, started: float) -> dict[str, Any]:
 
     cited = llm.cited_numbers(raw, len(context_chunks)) or [1]
     sources = [_source(context_chunks[n - 1]) for n in cited]
-    text = llm.strip_citations(raw) or _fallback_text(context_chunks[0])
+    text = llm.strip_citations(raw)
+    if _looks_broken(text, context_chunks):
+        # Модель вернула заголовок источника или пустоту вместо ответа: показываем лучший фрагмент.
+        best = context_chunks[cited[0] - 1]
+        text, sources = f"{msg('found_in_kb')}\n\n{best['text'].strip()}", [_source(best)]
     return _result(text, sources=sources, retrieved=retrieved, context_chunk_ids=context_ids, started=started)
 
 
