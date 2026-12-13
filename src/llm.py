@@ -114,12 +114,26 @@ TOPIC_PROMPT = (
 )
 
 
+# Примеры для фильтра: на коротких вопросах без них модель иногда считает столовую или кураторов «не темой».
+TOPIC_EXAMPLES = [
+    ("Сколько стоит обед в столовой?", "ДА"),
+    ("Кто куратор моей группы?", "ДА"),
+    ("Где общага?", "ДА"),
+    ("Какая погода завтра?", "НЕТ"),
+    ("Курс евро на сегодня", "НЕТ"),
+    ("Посоветуй сериал", "НЕТ"),
+]
+
+
 def is_on_topic(question: str, cfg: Settings = settings) -> bool:
     """Вопрос про учёбу и вуз? Нужно, чтобы на «рецепт борща» не отвечать «уточните в деканате».
 
     При сбое модели считаем вопрос тематическим (тогда пользователь получит обычный отказ no_data).
     """
-    messages = [{"role": "system", "content": TOPIC_PROMPT}, {"role": "user", "content": question}]
+    messages = [{"role": "system", "content": TOPIC_PROMPT}]
+    for example, label in TOPIC_EXAMPLES:
+        messages += [{"role": "user", "content": example}, {"role": "assistant", "content": label}]
+    messages.append({"role": "user", "content": question})
     try:
         text = chat(messages, cfg, temperature=0.0, max_tokens=3)
     except LLMError:
