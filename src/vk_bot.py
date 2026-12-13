@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 import requests
 
-from src.assistant import answer
+from src.assistant import answer, warm_up
 from src.config import Settings, settings
 from src.messages import msg
 
@@ -77,12 +77,20 @@ def format_reply(result: dict[str, Any]) -> str:
     text = (result.get("answer") or "").strip() or msg("error")
     sources = result.get("sources") or []
     if sources:
-        lines = []
-        for s in sources[:3]:
+        lines: list[str] = []
+        seen: set[str] = set()
+        for s in sources:
             title = (s.get("title") or "").strip()
             url = (s.get("url") or "").strip()
+            key = url or title
+            if not key or key in seen:  # несколько фрагментов одного документа - одна ссылка
+                continue
+            seen.add(key)
             lines.append(f"• {title} {url}".strip() if title else f"• {url}")
-        text += "\n\n" + msg("sources_header") + "\n" + "\n".join(lines)
+            if len(lines) == 3:
+                break
+        if lines:
+            text += "\n\n" + msg("sources_header") + "\n" + "\n".join(lines)
     return text
 
 
@@ -285,6 +293,12 @@ def main() -> int:
         for p in problems:
             log.error(p)
         return 2
+    log.info("Готовлю индекс базы знаний и загружаю модели (%s, %s)...", settings.embedding_model, settings.llm_model)
+    try:
+        warm_up()
+        log.info("Модели готовы")
+    except Exception as exc:  # бот всё равно стартует: без моделей ответит сообщением о сбое
+        log.warning("Не удалось подготовить модели (%s). Проверьте, что Ollama запущена.", exc)
     bot = VkBot(settings)
     try:
         bot.run()

@@ -41,7 +41,7 @@
 | `tests/` | Тесты |
 
 ## Быстрый старт (предварительно, полная инструкция будет к 18 декабря)
-1. Python 3.11+, [Ollama](https://ollama.com/download) (для этапа RAG; для каркаса бота не нужна).
+1. Python 3.11+, [Ollama](https://ollama.com/download) (модели работают только на CPU).
 2. Установить зависимости:
    ```bash
    python -m venv .venv
@@ -54,7 +54,10 @@
 5. Проверить модели на CPU: `python scripts/check_models.py --pull` (см. [`docs/experiments.md`](docs/experiments.md)).
 6. Тесты: `pip install -r requirements-dev.txt`, затем `python -m pytest -q`.
 7. Пересобрать фрагменты базы знаний (стандартная библиотека, без интернета): `python scripts/build_kb.py`.
-8. Построить индекс для поиска: TODO (этап до 11 декабря).
+8. Скачать модели: `ollama pull bge-m3` и `ollama pull qwen2.5:7b` (Ollama должна быть запущена).
+9. Построить индекс для поиска: `python -m src.retriever --build` (бот делает это и сам при старте;
+   индекс кэшируется в `data/index/` и пересчитывается при изменении базы).
+   Проверить поиск по вопросу: `python -m src.retriever "где взять справку об обучении"`.
 
 ## Команда
 См. `docs/07_roles.md`.
