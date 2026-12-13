@@ -62,6 +62,25 @@ def test_below_threshold_refuses_without_llm(fake_ollama):
     assert fake_ollama.answer_calls == []  # модель для ответа не запускалась
 
 
+def test_below_threshold_off_topic_gets_off_topic_message(fake_ollama):
+    fake_ollama.topic_reply = "НЕТ"
+    res = answer("Напиши рецепт борща")
+    assert res["refused"] is True and res["answer"] == msg("off_topic") and res["context_chunk_ids"] == []
+
+
+def test_topic_check_failure_falls_back_to_no_data(fake_ollama):
+    fake_ollama.topic_reply = llm.LLMError("Ollama недоступна")
+    res = answer("Напиши рецепт борща")
+    assert res["refused"] is True and res["answer"] == msg("no_data")
+
+
+def test_title_instead_of_answer_replaced_by_fragment(fake_ollama):
+    fake_ollama.reply = "Справки [1]"
+    res = answer("Как получить справку?")
+    assert res["refused"] is False and "готовится три дня" in res["answer"]
+    assert source_ids(res) == ["docs-t-01"]
+
+
 def test_low_score_question_is_rewritten_and_found(fake_ollama):
     fake_ollama.rewrite_reply = "Сколько преподавателей работает в университете?"
     res = answer("скока учителей в шараге")
@@ -132,7 +151,7 @@ def test_generation_prompt_has_fragments_and_question(fake_ollama):
     answer("Как получить справку?")
     system, user = fake_ollama.answer_calls[0]
     assert "НЕТ_ДАННЫХ" in system["content"] and "Магни" in system["content"]
-    assert "[1] Справки" in user["content"] and "ВОПРОС: Как получить справку?" in user["content"]
+    assert "[1] (источник «Справки»)" in user["content"] and "ВОПРОС: Как получить справку?" in user["content"]
 
 
 # ---------- сбои ----------
@@ -198,6 +217,8 @@ def test_reply_deduplicates_sources_of_one_document():
     ("НЕТ_ДАННЫХ.", "no_data", ""),
     ("«НЕТ_ДАННЫХ»", "no_data", ""),
     ("НЕТ_ДАННЫХ\nНо есть списки [1].", "no_data", "Но есть списки [1]."),
+    ("НЕТ_ДАННЫХ\nНет данных. Сроков нет [1].", "no_data", "Сроков нет [1]."),
+    ("НЕТ_ДАННЫХ\nНет данных о сроках [1].", "no_data", "Нет данных о сроках [1]."),
     ("ВНЕ_ТЕМЫ", "off_topic", ""),
     ("Справку дают за три дня [1].", None, "Справку дают за три дня [1]."),
     ("Сведений о цене нет, НЕТ_ДАННЫХ о сроках.", None, "Сведений о цене нет, НЕТ_ДАННЫХ о сроках."),

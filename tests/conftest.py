@@ -44,6 +44,7 @@ class FakeOllama:
         self.chat_calls: list[list[dict[str, str]]] = []
         self.reply: str | Exception | Callable[[list[dict[str, str]]], str] = "Справку заказывают в личном кабинете [1]."
         self.rewrite_reply: str | Exception | None = None  # None = вернуть вопрос как есть
+        self.topic_reply: str | Exception = "ДА"  # проверка «вопрос про учёбу?» при отказе по порогу
 
     def embed(self, texts: list[str], cfg: Any = None, timeout: float = 0) -> list[list[float]]:
         self.embed_calls += 1
@@ -51,6 +52,10 @@ class FakeOllama:
 
     def chat(self, messages, cfg=None, *, temperature=0.1, max_tokens=None) -> str:
         self.chat_calls.append(messages)
+        if messages[0]["content"] == llm.TOPIC_PROMPT:
+            if isinstance(self.topic_reply, Exception):
+                raise self.topic_reply
+            return self.topic_reply
         is_rewrite = messages[0]["content"] == llm.REWRITE_PROMPT
         reply = self.rewrite_reply if is_rewrite else self.reply
         if is_rewrite and reply is None:
@@ -61,7 +66,7 @@ class FakeOllama:
 
     @property
     def answer_calls(self) -> list[list[dict[str, str]]]:
-        return [m for m in self.chat_calls if m[0]["content"] != llm.REWRITE_PROMPT]
+        return [m for m in self.chat_calls if m[0]["content"] not in (llm.REWRITE_PROMPT, llm.TOPIC_PROMPT)]
 
 
 @pytest.fixture(autouse=True)
