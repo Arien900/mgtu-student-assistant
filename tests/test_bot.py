@@ -7,7 +7,11 @@ from src.assistant import answer
 from src.config import settings
 from src.vk_bot import VkBot, format_reply, split_message
 
-CONTRACT_KEYS = {"answer", "refused", "sources", "retrieved", "context_chunk_ids", "error", "kb_version", "latency_ms"}
+CONTRACT_KEYS = {
+    "answer", "refused", "sources", "retrieved", "context_chunk_ids", "error", "kb_version", "latency_ms",
+    # добавлены по п. 7 контракта (docs/03_architecture.md)
+    "llm_model", "embedding_model", "top_k", "relevance_threshold",
+}
 
 
 def test_answer_contract_fields():
@@ -17,6 +21,8 @@ def test_answer_contract_fields():
         assert isinstance(res["answer"], str) and res["answer"]
         assert isinstance(res["refused"], bool)
         assert isinstance(res["latency_ms"], int)
+        assert isinstance(res["top_k"], int) and isinstance(res["relevance_threshold"], float)
+        assert isinstance(res["llm_model"], str) and isinstance(res["embedding_model"], str)
 
 
 def test_split_message():
