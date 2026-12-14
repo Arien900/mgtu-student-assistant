@@ -201,14 +201,14 @@ def split_marker(text: str) -> tuple[str | None, str]:
     if kind is None:
         return None, text
     marker = OFF_TOPIC_MARKER if kind == "off_topic" else NO_DATA_MARKER
-    stripped = text.strip().lstrip("«»\\\"'*").strip()
+    stripped = text.strip().lstrip("«»\\"'*").strip()
     if stripped.upper().startswith(marker):
-        rest = stripped[len(marker):].lstrip(" .:!-—\\n«»\\\"'*").strip()
+        rest = stripped[len(marker):].lstrip(" .:!-—\n«»\\"'*").strip()
     else:
         rest = stripped
     # Маркер, повторённый словами отдельной фразы («Нет данных. ...»),
     # но не «Нет данных о сроках ...».
-    rest = re.sub(r"^нет\\s+данных\\s*(?:[.!:]\\s*|$)", "", rest, flags=re.IGNORECASE)
+    rest = re.sub(r"^нет\s+данных\s*(?:[.!:]\s*|$)", "", rest, flags=re.IGNORECASE)
     return kind, rest
 
 def warm_up(cfg: Settings = settings) -> None:
@@ -229,17 +229,17 @@ def classify(text: str) -> str | None:
     Не считаем отказом произвольное упоминание «нет» в середине ответа. Проверяем
     только устойчивые формулировки, явно сообщающие, что запрошенных данных нет.
     """
-    head = text.strip().strip("«»\\\"'.!*").upper()
+    head = text.strip().strip("«»\\"'.!*").upper()
     if head.startswith(OFF_TOPIC_MARKER):
         return "off_topic"
     if head.startswith(NO_DATA_MARKER) or head.replace(" ", "_").startswith(NO_DATA_MARKER):
         return "no_data"
 
     natural_no_data = (
-        r"\\bв\\s+(?:моей\\s+)?базе\\s+(?:нет|не\\s+(?:указан\\w*|приведен\\w*|содерж\\w*))",
-        r"\\bнет\\s+(?:точн\\w+\\s+)?(?:информац\\w*|сведен\\w*|данн\\w*)",
-        r"\\b(?:точн\\w*\\s+)?(?:даты|сроки|маршрут|фио|перечень|комплект)\\b.{0,120}\\b(?:нет|не\\s+указан\\w*|не\\s+приведен\\w*|не\\s+содерж\\w*)",
-        r"\\b(?:не\\s+указан\\w*|не\\s+приведен\\w*|не\\s+содерж\\w*)\\b.{0,80}\\bв\\s+(?:моей\\s+)?базе\\b",
+        r"\bв\s+(?:моей\s+)?базе\s+(?:нет|не\s+(?:указан\w*|приведен\w*|содерж\w*))",
+        r"\bнет\s+(?:точн\w+\s+)?(?:информац\w*|сведен\w*|данн\w*)",
+        r"\b(?:точн\w*\s+)?(?:дат\\w*|срок\\w*|маршрут\\w*|фио|перечень|комплект)\b.{0,120}\b(?:нет|не\s+указан\w*|не\s+приведен\w*|не\s+содерж\w*)",
+        r"\b(?:не\s+указан\w*|не\s+приведен\w*|не\s+содерж\w*)\b.{0,80}\bв\s+(?:моей\s+)?базе\b",
     )
     if any(re.search(pattern, text, flags=re.IGNORECASE | re.DOTALL) for pattern in natural_no_data):
         return "no_data"
