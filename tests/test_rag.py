@@ -314,7 +314,7 @@ def test_one_word_ambiguous_query_asks_for_clarification(question, expected_part
     assert res["retrieved"], "retrieval должен сохраняться для оценки benchmark"
     assert res["context_chunk_ids"] == []
     assert res["sources"] == []
-    assert fake_ollama.answer_calls == [], "для неоднозначного слова LLM не должна угадывать ответ"
+    assert fake_ollama.chat_calls == [], "для неоднозначного слова LLM не должна угадывать или переписывать ответ"
 
 
 @pytest.mark.parametrize("query,expected_terms", [
