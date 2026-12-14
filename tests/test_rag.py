@@ -318,7 +318,7 @@ def test_one_word_ambiguous_query_asks_for_clarification(question, expected_part
 
 
 @pytest.mark.parametrize("query,expected_terms", [
-    ("Портал", ["образовательный", "личный кабинет", "журнал", "znanium"]),
+    ("Портал", ["образовательный", "каталог", "newlms", "доступ"]),
     ("Перевод", ["платного обучения", "бюджет", "другую специальность", "документы"]),
 ])
 def test_short_ambiguous_query_expansion(query, expected_terms):
