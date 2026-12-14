@@ -29,6 +29,32 @@ _GREETING_RE = re.compile(
 )
 
 
+
+# Однословные общие запросы не дают достаточного намерения для ответа.
+# Поиск перед этим всё равно выполняется, чтобы сохранить retrieval-метрики.
+_AMBIGUOUS_SHORT_REPLIES = {
+    "портал": (
+        "Уточните, пожалуйста, что именно вас интересует: адрес образовательного портала, "
+        "доступ к нему, электронная зачётная книжка и журнал или ЭБС Znanium?"
+    ),
+    "перевод": (
+        "Уточните, пожалуйста, какой перевод вы имеете в виду: с платного обучения на бюджет "
+        "или на другую специальность внутри университета?"
+    ),
+}
+_TRANSLATION_REQUEST_RE = re.compile(
+    r"\\b(?:переведи(?:те)?|перевести)\\b.*\\b(?:на\\s+англ(?:ийский)?|на\\s+другой\\s+язык)\\b",
+    re.IGNORECASE,
+)
+
+
+def _ambiguous_short_reply(question: str) -> str | None:
+    words = re.findall(r"[A-Za-zА-Яа-яЁё0-9-]+", question.lower())
+    if len(words) != 1:
+        return None
+    return _AMBIGUOUS_SHORT_REPLIES.get(words[0])
+
+
 def _source(chunk: dict[str, Any]) -> dict[str, str]:
     return {
         "title": str(chunk.get("title") or ""),
@@ -126,6 +152,11 @@ def _rag(q: str, started: float) -> dict[str, Any]:
         return _result(msg("error"), error=f"RetrievalError: {exc}", started=started)
     retrieved = [h.as_retrieved() for h in hits]
 
+    # По одному общему слову не угадываем намерение: просим пользователя уточнить.
+    clarification = _ambiguous_short_reply(q)
+    if clarification:
+        return _result(clarification, retrieved=retrieved, started=started)
+
     # --- порог: отказ без запуска модели ---
     context = [h for h in hits if h.score >= settings.relevance_threshold]
     if not context:
@@ -188,6 +219,8 @@ def answer(question: str) -> dict[str, Any]:
             result = _result(msg("too_long", limit=settings.max_question_chars), started=started)
         elif _GREETING_RE.match(q):
             result = _result(msg("greeting"), started=started)
+        elif _TRANSLATION_REQUEST_RE.search(q):
+            result = _result(msg("unsupported_task"), refused=True, started=started)
         else:
             result = _rag(q, started)
     except Exception as exc:  # бот не должен падать из-за одного вопроса
