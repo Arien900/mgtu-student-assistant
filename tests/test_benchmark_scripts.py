@@ -2,7 +2,7 @@
 
 Проверяем на заглушке answer() и на настоящих сценариях benchmark/scenarios.csv:
 оба скрипта отрабатывают без ошибок и дают столько строк, сколько сценариев в файле
-(на 2026-12-13 в main 41 сценарий, q001–q041), scenarios.csv не меняется,
+(на 2026-12-14 в main 41 сценарий; черновик на 100 требует QA), scenarios.csv не меняется,
 прошлые результаты не перезаписываются.
 """
 from __future__ import annotations
@@ -115,6 +115,30 @@ def test_run_benchmark_survives_answer_exception(tmp_path):
     by_id = {r["id"]: r for r in rows}
     for qid in failed:
         assert by_id[qid]["refused"] == ""  # сбой - не отказ
+
+def test_run_benchmark_marks_returned_error_as_technical_failure(tmp_path):
+    def error_result(question: str):
+        result = fake_answer(question)
+        if "адрес" in question.lower():
+            # Реальный answer() возвращает error в словаре, а не выбрасывает исключение.
+            result["error"] = "Ollama timeout"
+            result["refused"] = False
+        return result
+
+    csv_path, json_path, meta = run_benchmark.run(
+        SCENARIOS, tmp_path, answer_fn=error_result, settings=FAKE_SETTINGS
+    )
+    rows = read_rows(csv_path)
+    failed_ids = {q["id"] for q in meta["questions"] if q["error"]}
+    by_id = {row["id"]: row for row in rows}
+
+    assert failed_ids
+    assert meta["errors_count"] == len(failed_ids)
+    for question_id in failed_ids:
+        assert by_id[question_id]["refused"] == ""
+    for question_id, row in by_id.items():
+        if question_id not in failed_ids:
+            assert row["refused"] == "false"
 
 def test_retrieved_ordered_by_rank():
     retrieved = [
