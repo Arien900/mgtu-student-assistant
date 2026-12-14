@@ -98,6 +98,13 @@ SLANG: dict[str, str] = {
     "академ": "академический отпуск",
 }
 _SLANG_PREFIXES = sorted(SLANG, key=len, reverse=True)
+# Однословные запросы слишком неоднозначны для обычного embedding-поиска.
+# Добавляем тематические термины для retrieval, но сам ответ не генерируем:
+# assistant.py попросит пользователя уточнить намерение.
+SHORT_QUERY_EXPANSIONS = {
+    "портал": "образовательный портал каталог ресурсов адрес newlms доступ восстановление доступа личный кабинет",
+    "перевод": "переход с платного обучения на бюджет перевод с платного обучения внутренний перевод на другую специальность заявление",
+}
 _WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9-]+")
 # Слова, которые нельзя трактовать как сленг, хотя они начинаются похоже.
 _SLANG_STOP = {"парк", "парковка", "парадный", "прав", "праве", "права", "правила", "правило", "долго", "долгий"}
@@ -124,8 +131,9 @@ def normalize_query(text: str) -> str:
     Исходные слова сохраняются (база может содержать и их), нормальная форма добавляется
     рядом: «скока преподов» -> «скока сколько преподов преподаватель».
     """
+    words = _WORD_RE.findall(text)
     out: list[str] = []
-    for word in _WORD_RE.findall(text):
+    for word in words:
         out.append(word)
         low = word.lower()
         if low in _SLANG_STOP:
@@ -136,7 +144,12 @@ def normalize_query(text: str) -> str:
                 if norm.lower() != low:
                     out.append(norm)
                 break
-    return " ".join(out)
+    normalized = " ".join(out)
+    if len(words) == 1:
+        expansion = SHORT_QUERY_EXPANSIONS.get(words[0].lower())
+        if expansion:
+            return f"{normalized} {expansion}"
+    return normalized
 
 
 # ---------- Ollama ----------
