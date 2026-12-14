@@ -191,22 +191,25 @@ def chat(
 
 
 def split_marker(text: str) -> tuple[str | None, str]:
-    """Разделить ответ модели на маркер ('no_data' / 'off_topic' / None) и остальной текст.
+    """Определить маркер или явное сообщение о нехватке данных.
 
-    Маркер засчитывается, только если ответ им начинается: фраза с «НЕТ_ДАННЫХ» в середине
-    ответа отказом не считается. Текст после маркера - частичный ответ с подсказкой, где искать.
+    Помимо служебного маркера учитываем устойчивые формулировки модели вроде
+    «в моей базе не указано» / «нет точных сведений». В таком случае сохраняем
+    весь текст как пояснение к отказу, не теряя полезные ссылки и оговорки.
     """
     kind = classify(text)
     if kind is None:
         return None, text
     marker = OFF_TOPIC_MARKER if kind == "off_topic" else NO_DATA_MARKER
-    rest = text.strip().lstrip("«»\"'*").strip()
-    rest = rest[len(marker):] if rest.upper().startswith(marker) else rest.split("\n", 1)[-1]
-    rest = rest.lstrip(" .:!-—\n«»\"'*").strip()
-    # маркер, повторённый словами отдельной фразой («Нет данных. ...»), но не «Нет данных о сроках ...»
-    rest = re.sub(r"^нет\s+данных\s*(?:[.!:]\s*|$)", "", rest, flags=re.IGNORECASE)
+    stripped = text.strip().lstrip("«»\\\"'*").strip()
+    if stripped.upper().startswith(marker):
+        rest = stripped[len(marker):].lstrip(" .:!-—\\n«»\\\"'*").strip()
+    else:
+        rest = stripped
+    # Маркер, повторённый словами отдельной фразы («Нет данных. ...»),
+    # но не «Нет данных о сроках ...».
+    rest = re.sub(r"^нет\\s+данных\\s*(?:[.!:]\\s*|$)", "", rest, flags=re.IGNORECASE)
     return kind, rest
-
 
 def warm_up(cfg: Settings = settings) -> None:
     """Загрузить модель в память заранее (пустой запрос без генерации)."""
@@ -221,18 +224,26 @@ def warm_up(cfg: Settings = settings) -> None:
 
 
 def classify(text: str) -> str | None:
-    """Вернуть 'no_data' / 'off_topic', если модель ответила маркером, иначе None.
+    """Вернуть тип отказа по маркеру или явной формулировке о нехватке сведений.
 
-    Маркер засчитывается, только если ответ им начинается или из него и состоит:
-    фраза вида «по стипендии НЕТ_ДАННЫХ о сроках» в середине ответа отказом не считается.
+    Не считаем отказом произвольное упоминание «нет» в середине ответа. Проверяем
+    только устойчивые формулировки, явно сообщающие, что запрошенных данных нет.
     """
-    head = text.strip().strip("«»\"'.!*").upper()
+    head = text.strip().strip("«»\\\"'.!*").upper()
     if head.startswith(OFF_TOPIC_MARKER):
         return "off_topic"
     if head.startswith(NO_DATA_MARKER) or head.replace(" ", "_").startswith(NO_DATA_MARKER):
         return "no_data"
-    return None
 
+    natural_no_data = (
+        r"\\bв\\s+(?:моей\\s+)?базе\\s+(?:нет|не\\s+(?:указан\\w*|приведен\\w*|содерж\\w*))",
+        r"\\bнет\\s+(?:точн\\w+\\s+)?(?:информац\\w*|сведен\\w*|данн\\w*)",
+        r"\\b(?:точн\\w*\\s+)?(?:даты|сроки|маршрут|фио|перечень|комплект)\\b.{0,120}\\b(?:нет|не\\s+указан\\w*|не\\s+приведен\\w*|не\\s+содерж\\w*)",
+        r"\\b(?:не\\s+указан\\w*|не\\s+приведен\\w*|не\\s+содерж\\w*)\\b.{0,80}\\bв\\s+(?:моей\\s+)?базе\\b",
+    )
+    if any(re.search(pattern, text, flags=re.IGNORECASE | re.DOTALL) for pattern in natural_no_data):
+        return "no_data"
+    return None
 
 def cited_numbers(text: str, n_chunks: int) -> list[int]:
     """Номера фрагментов [n], на которые сослалась модель, в порядке первого упоминания."""
