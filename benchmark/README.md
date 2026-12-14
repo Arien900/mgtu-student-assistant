@@ -39,8 +39,21 @@ retrieved_chunk_ids, bot_answer, refused, correct, faithful, hallucination, refu
    копия сохраняется как `benchmark/results_<kb_version>_<дата>.csv`.
 3. Эталоны проверяет второй человек (см. раздел 8 методики).
 
-## Какой версии базы соответствует файл
-`benchmark/scenarios.csv` в ветке `main` написан под базу **v0.1** (идентификаторы фрагментов из `data/processed/chunks.jsonl`).
-Для первого прогона на **v0** используйте тег: `git checkout kb-v0`, там база и сценарии согласованы между собой (q013 ссылается
-на `study-0001-03`, q026 на `study-0001-02`, сценария q041 нет). В файл результатов пишите версию базы и коммит.
+## Какая версия базы соответствует файлу
 
+Текущий `benchmark/scenarios.csv` в `main` рассчитан на базу **v0.1** из `data/processed/chunks.jsonl`.
+Перед прогоном используйте одну и ту же версию кода и базы: скрипт сохраняет `kb_version` и Git commit в JSON-метаданных.
+
+Черновик `scenarios_100_draft_2026-12-13.csv` и независимый список `independent_questions_v0.1.csv` также сверены с идентификаторами чанков базы v0.1. Черновик на 100 сценариев не заменяет основной `scenarios.csv`, пока QA не проверит и не утвердит его.
+
+
+## Запуск
+
+После установки зависимостей и запуска Ollama с моделями `bge-m3` и `qwen2.5:7b`:
+
+```bash
+python scripts/run_benchmark.py
+python scripts/calc_metrics.py benchmark/results_v0.1_YYYY-MM-DD.csv
+```
+
+Unit-тесты benchmark не запускают Ollama: тестовая функция ответа внедряется явно. Сам скрипт прогона по умолчанию использует реальный RAG через `src.assistant.answer()`.
