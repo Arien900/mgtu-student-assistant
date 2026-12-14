@@ -319,7 +319,7 @@ def test_one_word_ambiguous_query_asks_for_clarification(question, expected_part
 
 @pytest.mark.parametrize("query,expected_terms", [
     ("Портал", ["образовательный", "каталог", "newlms", "доступ"]),
-    ("Перевод", ["платного обучения", "бюджет", "другую специальность", "документы"]),
+    ("Перевод", ["переход", "платного обучения", "бюджет", "другую специальность", "заявление"]),
 ])
 def test_short_ambiguous_query_expansion(query, expected_terms):
     normalized = retriever.normalize_query(query).lower()
