@@ -297,3 +297,61 @@ def test_normalize_query_expands_slang(query, expected):
 @pytest.mark.parametrize("query", ["забыл пароль", "уникальный партнёр", "парковка у корпуса"])
 def test_normalize_query_no_false_slang(query):
     assert retriever.normalize_query(query) == query
+
+
+# ---------- регрессии benchmark-100 (2026-12-14) ----------
+
+@pytest.mark.parametrize("question,expected_part", [
+    ("Портал", "что именно вас интересует"),
+    ("Перевод", "какой перевод вы имеете в виду"),
+])
+def test_one_word_ambiguous_query_asks_for_clarification(question, expected_part, fake_ollama):
+    fake_ollama.reply = "Этот ответ не должен вызываться."
+    res = answer(question)
+
+    assert res["refused"] is False
+    assert expected_part in res["answer"].lower()
+    assert res["retrieved"], "retrieval должен сохраняться для оценки benchmark"
+    assert res["context_chunk_ids"] == []
+    assert res["sources"] == []
+    assert fake_ollama.answer_calls == [], "для неоднозначного слова LLM не должна угадывать ответ"
+
+
+@pytest.mark.parametrize("query,expected_terms", [
+    ("Портал", ["образовательный", "личный кабинет", "журнал", "znanium"]),
+    ("Перевод", ["платного обучения", "бюджет", "другую специальность", "документы"]),
+])
+def test_short_ambiguous_query_expansion(query, expected_terms):
+    normalized = retriever.normalize_query(query).lower()
+    assert all(term in normalized for term in expected_terms)
+
+
+def test_translation_request_is_not_answered_from_retrieved_documents(fake_ollama):
+    res = answer("Переведи на английский: мне нужна справка об обучении")
+
+    assert res["refused"] is True
+    assert "не выполняю перевод" in res["answer"].lower()
+    assert res["retrieved"] == []
+    assert fake_ollama.answer_calls == []
+
+
+@pytest.mark.parametrize("natural_answer", [
+    "Точных дат экзамена по математике в моей базе нет, но расписание экзаменов размещено на портале.",
+    "Название должности ректора МГТУ в моей базе не указано, но есть раздел о структуре.",
+    "Нет точных сведений о маршруте от главного корпуса до общежития №3 в моей базе.",
+    "Нет точной информации о том, когда придёт стипендия на карту.",
+    "Сроки подачи заявления в этом семестре не указаны в моей базе.",
+])
+def test_explicit_natural_language_no_data_sets_refused(natural_answer, fake_ollama):
+    fake_ollama.reply = natural_answer
+    res = answer("Как получить справку?")
+
+    assert res["refused"] is True
+    assert res["error"] is None
+    assert res["sources"] == []
+    assert natural_answer in res["answer"]
+
+
+def test_natural_no_data_classifier_does_not_match_unrelated_negation():
+    assert llm.classify("Сведений о цене нет, но расписание доступно [1].") is None
+    assert llm.classify("Справку можно получить в личном кабинете [1].") is None
