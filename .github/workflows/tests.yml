@@ -31,5 +31,7 @@ jobs:
             requirements-dev.txt
       - name: Install dependencies
         run: python -m pip install -r requirements-dev.txt
+      - name: Validate benchmark dataset
+        run: python scripts/validate_benchmark.py
       - name: Run tests
         run: python -m pytest -q
