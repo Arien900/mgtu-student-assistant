@@ -140,6 +140,10 @@ def _rag(q: str, started: float) -> dict[str, Any]:
     try:
         index = retriever.get_index(settings)
         hits = index.search(q, settings.top_k, settings)
+        clarification = _ambiguous_short_reply(q)
+        if clarification:
+            retrieved = [h.as_retrieved() for h in hits]
+            return _result(clarification, retrieved=retrieved, started=started)
         rewritten = None
         if hits and hits[0].score < settings.query_rewrite_below:
             # Разговорный вопрос: просим модель переписать его литературно и ищем ещё раз.
@@ -151,11 +155,6 @@ def _rag(q: str, started: float) -> dict[str, Any]:
     except retriever.RetrievalError as exc:
         return _result(msg("error"), error=f"RetrievalError: {exc}", started=started)
     retrieved = [h.as_retrieved() for h in hits]
-
-    # По одному общему слову не угадываем намерение: просим пользователя уточнить.
-    clarification = _ambiguous_short_reply(q)
-    if clarification:
-        return _result(clarification, retrieved=retrieved, started=started)
 
     # --- порог: отказ без запуска модели ---
     context = [h for h in hits if h.score >= settings.relevance_threshold]
