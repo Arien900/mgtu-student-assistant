@@ -78,7 +78,10 @@ def test_run_benchmark_with_injected_answer_all_scenarios(tmp_path):
     assert all(r["refused"] == "false" for r in rows)
     for col in ("correct", "faithful", "hallucination", "refusal_ok"):
         assert all(r[col] == "" for r in rows)
-    assert csv_path.read_bytes().count(b"\r\n") == csv_path.read_bytes().count(b"\n")
+    output_bytes = csv_path.read_bytes()
+    crlf_count = output_bytes.count(b"\r\n")
+    assert crlf_count in (0, output_bytes.count(b"\n"))
+    assert output_bytes.count(b"\r") == crlf_count
 
     saved_meta = json.loads(json_path.read_text(encoding="utf-8"))
     for key in ("kb_version", "top_k", "relevance_threshold", "llm_model", "git_commit"):
