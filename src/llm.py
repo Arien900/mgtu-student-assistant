@@ -201,9 +201,9 @@ def split_marker(text: str) -> tuple[str | None, str]:
     if kind is None:
         return None, text
     marker = OFF_TOPIC_MARKER if kind == "off_topic" else NO_DATA_MARKER
-    stripped = text.strip().lstrip("«»\\"'*").strip()
+    stripped = text.strip().lstrip("«»\"'*").strip()
     if stripped.upper().startswith(marker):
-        rest = stripped[len(marker):].lstrip(" .:!-—\n«»\\"'*").strip()
+        rest = stripped[len(marker):].lstrip(" .:!-—\n«»\"'*").strip()
     else:
         rest = stripped
     # Маркер, повторённый словами отдельной фразы («Нет данных. ...»),
@@ -229,7 +229,7 @@ def classify(text: str) -> str | None:
     Не считаем отказом произвольное упоминание «нет» в середине ответа. Проверяем
     только устойчивые формулировки, явно сообщающие, что запрошенных данных нет.
     """
-    head = text.strip().strip("«»\\"'.!*").upper()
+    head = text.strip().strip("«»\"'.!*").upper()
     if head.startswith(OFF_TOPIC_MARKER):
         return "off_topic"
     if head.startswith(NO_DATA_MARKER) or head.replace(" ", "_").startswith(NO_DATA_MARKER):
