@@ -173,7 +173,7 @@ def run(scenarios_path: Path, out_dir: Path, answer_fn=None, settings=None) -> t
         row["retrieved_chunk_ids"] = ";".join(retrieved_ids)
         row["bot_answer"] = str(result.get("answer") or "")
         # при сбое refused оставляем пустым: технический сбой - не отказ
-        row["refused"] = "" if exc_text else bool_to_cell(result.get("refused"))
+        row["refused"] = "" if error else bool_to_cell(result.get("refused"))
         if result.get("kb_version"):
             kb_versions_from_answer.add(str(result["kb_version"]))
 
