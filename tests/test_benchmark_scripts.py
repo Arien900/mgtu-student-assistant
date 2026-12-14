@@ -1,0 +1,265 @@
+"""Тесты скриптов QA: scripts/run_benchmark.py и scripts/calc_metrics.py.
+
+Проверяем на заглушке answer() и на настоящих сценариях benchmark/scenarios.csv:
+оба скрипта отрабатывают без ошибок и дают столько строк, сколько сценариев в файле
+(на 2026-12-13 в main 41 сценарий, q001–q041), scenarios.csv не меняется,
+прошлые результаты не перезаписываются.
+"""
+from __future__ import annotations
+
+import csv
+import importlib.util
+import io
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+SCENARIOS = ROOT / "benchmark" / "scenarios.csv"
+
+
+def scenario_rows() -> list[dict[str, str]]:
+    """Сценарии из текущего benchmark/scenarios.csv: число строк в файле растёт (40 -> 41 -> 100+)."""
+    return read_rows(SCENARIOS)
+
+
+def load_script(name: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+run_benchmark = load_script("run_benchmark")
+calc_metrics = load_script("calc_metrics")
+
+FAKE_SETTINGS = SimpleNamespace(
+    kb_version="v0.1",
+    top_k=5,
+    relevance_threshold=0.48,
+    llm_model="test-llm",
+    embedding_model="test-embeddings",
+)
+
+
+def fake_answer(question: str) -> dict:
+    """Изолированный ответ для unit-тестов: не запускает Ollama и не строит RAG-индекс."""
+    return {
+        "answer": f"Тестовый ответ на вопрос: {question}",
+        "refused": False,
+        "sources": [],
+        "retrieved": [],
+        "context_chunk_ids": [],
+        "error": None,
+        "kb_version": "v0.1",
+        "latency_ms": 1,
+    }
+
+
+def read_rows(path: Path) -> list[dict[str, str]]:
+    return list(csv.DictReader(io.StringIO(path.read_bytes().decode("utf-8"), newline="")))
+
+
+def test_run_benchmark_with_injected_answer_all_scenarios(tmp_path):
+    before = SCENARIOS.read_bytes()
+    csv_path, json_path, meta = run_benchmark.run(
+        SCENARIOS, tmp_path, answer_fn=fake_answer, settings=FAKE_SETTINGS
+    )
+
+    rows = read_rows(csv_path)
+    assert len(rows) == len(scenario_rows())
+    assert [r["id"] for r in rows] == [r["id"] for r in scenario_rows()]
+    assert list(rows[0].keys()) == list(read_rows(SCENARIOS)[0].keys())
+    assert all(r["bot_answer"] for r in rows)
+    assert all(r["refused"] == "false" for r in rows)
+    for col in ("correct", "faithful", "hallucination", "refusal_ok"):
+        assert all(r[col] == "" for r in rows)
+    assert csv_path.read_bytes().count(b"\\r\\n") == csv_path.read_bytes().count(b"\\n")
+
+    saved_meta = json.loads(json_path.read_text(encoding="utf-8"))
+    for key in ("kb_version", "top_k", "relevance_threshold", "llm_model", "git_commit"):
+        assert key in saved_meta
+    assert saved_meta["scenarios_count"] == len(rows)
+    assert saved_meta["errors_count"] == 0
+    assert len(saved_meta["questions"]) == len(rows)
+    assert SCENARIOS.read_bytes() == before
+
+def test_run_benchmark_does_not_overwrite(tmp_path):
+    first_csv, _, _ = run_benchmark.run(
+        SCENARIOS, tmp_path, answer_fn=fake_answer, settings=FAKE_SETTINGS
+    )
+    first_bytes = first_csv.read_bytes()
+    second_csv, _, _ = run_benchmark.run(
+        SCENARIOS, tmp_path, answer_fn=fake_answer, settings=FAKE_SETTINGS
+    )
+    assert second_csv.name.endswith("_2.csv")
+    assert first_csv.read_bytes() == first_bytes
+
+def test_run_benchmark_survives_answer_exception(tmp_path):
+    def flaky(question: str):
+        if "адрес" in question.lower():
+            raise RuntimeError("тестовый сбой")
+        return fake_answer(question)
+
+    csv_path, json_path, meta = run_benchmark.run(
+        SCENARIOS, tmp_path, answer_fn=flaky, settings=FAKE_SETTINGS
+    )
+    rows = read_rows(csv_path)
+    assert len(rows) == len(scenario_rows())
+    assert meta["errors_count"] >= 1
+    failed = [q["id"] for q in meta["questions"] if q["error"]]
+    by_id = {r["id"]: r for r in rows}
+    for qid in failed:
+        assert by_id[qid]["refused"] == ""  # сбой - не отказ
+
+def test_retrieved_ordered_by_rank():
+    retrieved = [
+        {"chunk_id": "b", "score": 0.5, "rank": 2},
+        {"chunk_id": "a", "score": 0.9, "rank": 1},
+        {"chunk_id": "c", "score": 0.1, "rank": 3},
+    ]
+    assert run_benchmark.ordered_chunk_ids(retrieved) == ["a", "b", "c"]
+
+
+def make_fake_results(tmp_path: Path) -> Path:
+    """Мини-прогон с «настоящим» поиском: проверяем формулы HitRate/MRR и отказы."""
+    fieldnames = list(read_rows(SCENARIOS)[0].keys())
+    rows = [
+        # нужный фрагмент на 1 месте
+        dict(id="t1", in_kb="yes", expected_chunk_ids="a-01", retrieved_chunk_ids="a-01;b-01", bot_answer="ответ",
+             refused="false", correct="yes", faithful="yes", hallucination="no", refusal_ok="yes"),
+        # нужный фрагмент на 3 месте
+        dict(id="t2", in_kb="yes", expected_chunk_ids="c-01", retrieved_chunk_ids="a-01;b-01;c-01", bot_answer="ответ",
+             refused="false", correct="no", faithful="no", hallucination="yes", refusal_ok="yes"),
+        # нужного нет, бот отказал (ложный отказ)
+        dict(id="t3", in_kb="yes", expected_chunk_ids="d-01", retrieved_chunk_ids="a-01;d-01", bot_answer="нет данных",
+             refused="true", correct="no", faithful="", hallucination="no", refusal_ok="no"),
+        # нет в базе, бот отказал (правильный отказ)
+        dict(id="t4", in_kb="no", expected_chunk_ids="", retrieved_chunk_ids="a-01", bot_answer="нет данных",
+             refused="true", correct="", faithful="", hallucination="no", refusal_ok="yes"),
+        # нет в базе, бот ответил
+        dict(id="t5", in_kb="no", expected_chunk_ids="", retrieved_chunk_ids="a-01", bot_answer="выдумка",
+             refused="false", correct="", faithful="", hallucination="yes", refusal_ok="no"),
+    ]
+    path = tmp_path / "results_test_2026-12-09.csv"
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=fieldnames, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+    meta = {
+        "top_k": 5,
+        "questions": [
+            {"id": "t1", "context_chunk_ids": ["a-01"], "error": None},
+            {"id": "t2", "context_chunk_ids": ["a-01"], "error": None},
+            {"id": "t3", "context_chunk_ids": [], "error": None},
+        ],
+    }
+    path.with_suffix(".json").write_text(json.dumps(meta), encoding="utf-8")
+    return path
+
+
+def test_calc_metrics_on_fake_results(tmp_path, capsys):
+    csv_path, _, _ = run_benchmark.run(
+        SCENARIOS, tmp_path, answer_fn=fake_answer, settings=FAKE_SETTINGS
+    )
+    code = calc_metrics.main([str(csv_path)])
+    out = capsys.readouterr().out
+    assert code == 0, out
+    scenarios = scenario_rows()
+    n_retrieval = sum(
+        1 for r in scenarios
+        if r["in_kb"].strip().lower() == "yes" and r["expected_chunk_ids"].strip()
+    )
+    n_yes = sum(1 for r in scenarios if r["in_kb"].strip().lower() == "yes")
+    n_no = sum(1 for r in scenarios if r["in_kb"].strip().lower() == "no")
+    assert f"строк: {len(scenarios)}" in out
+    assert f"HitRate@5: 0.0000 (0/{n_retrieval})" in out
+    assert "MRR@5:" in out
+    assert f"правильные отказы (in_kb=no, refused=true): 0.0000 (0/{n_no})" in out
+    assert f"ложные отказы     (in_kb=yes, refused=true): 0.0000 (0/{n_yes})" in out
+    assert "n/a" in out
+
+def test_calc_metrics_formulas(tmp_path, capsys):
+    path = make_fake_results(tmp_path)
+    assert calc_metrics.main([str(path)]) == 0
+    out = capsys.readouterr().out
+    # t1 hit на 1 месте (1), t2 на 3 месте (1/3), t3 hit на 2 месте (1) -> 3/3 и (1+1/3+1/2)/3
+    assert "HitRate@5: 1.0000 (3/3)" in out
+    assert f"MRR@5:     {(1 + 1 / 3 + 0.5) / 3:.4f}" in out
+    assert "правильные отказы (in_kb=no, refused=true): 0.5000 (1/2)" in out
+    assert "ложные отказы     (in_kb=yes, refused=true): 0.3333 (1/3)" in out
+    assert "correct (in_kb=yes)                  : 0.3333 (1/3)" in out
+    assert "hallucination (in_kb=no)             : 0.5000 (1/2)" in out
+    # разбор ошибок: t2 - найден, но не использован; t3 - порог слишком жёсткий?
+    assert "t2: найден, но не использован" in out
+    assert "t3: порог слишком жёсткий?" in out
+
+
+def test_calc_metrics_andrei_three_rows(tmp_path, capsys):
+    """Тест Андрея (10.12): три строки - правильный фрагмент на 1-м месте, на 3-м и не найден.
+
+    Ожидаем HitRate@5 = 2/3 ≈ 0,667 и MRR@5 = (1 + 1/3 + 0) / 3 ≈ 0,444.
+    """
+    fieldnames = list(read_rows(SCENARIOS)[0].keys())
+    rows = [
+        # правильный фрагмент на 1 месте -> hit, 1/1
+        dict(id="a1", in_kb="yes", expected_chunk_ids="a-01", retrieved_chunk_ids="a-01;b-01;c-01;d-01;e-01",
+             bot_answer="ответ", refused="false"),
+        # правильный фрагмент на 3 месте -> hit, 1/3
+        dict(id="a2", in_kb="yes", expected_chunk_ids="c-01", retrieved_chunk_ids="a-01;b-01;c-01;d-01;e-01",
+             bot_answer="ответ", refused="false"),
+        # правильного фрагмента в top-5 нет -> промах, 0
+        dict(id="a3", in_kb="yes", expected_chunk_ids="z-01", retrieved_chunk_ids="a-01;b-01;c-01;d-01;e-01",
+             bot_answer="ответ", refused="false"),
+    ]
+    path = tmp_path / "results_test_andrei.csv"
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=fieldnames, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+
+    assert calc_metrics.main([str(path), "--k", "5"]) == 0
+    out = capsys.readouterr().out
+    assert "строк: 3" in out
+    assert "HitRate@5: 0.6667 (2/3)" in out
+    assert f"MRR@5:     {(1 + 1 / 3 + 0) / 3:.4f} " in out  # 0.4444
+    assert abs(2 / 3 - 0.667) < 0.001 and abs((1 + 1 / 3 + 0) / 3 - 0.444) < 0.001
+
+
+def test_calc_metrics_missing_file(tmp_path, capsys):
+    assert calc_metrics.main([str(tmp_path / "нет.csv")]) == 1
+
+
+def test_refusal_ok_excludes_ambiguous():
+    rows = [
+        {"id": "a1", "category": "ambiguous", "in_kb": "yes", "refusal_ok": "yes"},
+        {"id": "a2", "category": "area_schedule", "in_kb": "yes", "refusal_ok": "yes"},
+        {"id": "a3", "category": "ambiguous", "in_kb": "yes", "refusal_ok": "no"},
+    ]
+    assert calc_metrics.label_rate(rows, "refusal_ok", in_kb="yes") == (1, 1, 1)
+
+
+def test_expected_chunk_ids_match_current_kb():
+    chunks_path = ROOT / "data" / "processed" / "chunks.jsonl"
+    chunks = [json.loads(line) for line in chunks_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    chunk_docs = {chunk["chunk_id"]: chunk["doc_id"] for chunk in chunks}
+
+    datasets = [
+        (SCENARIOS, "expected_chunk_ids", "expected_doc_id"),
+        (ROOT / "benchmark" / "scenarios_100_draft_2026-12-13.csv", "expected_chunk_ids", "expected_doc_id"),
+        (ROOT / "benchmark" / "independent_questions_v0.1.csv", "evidence_chunk_ids", None),
+    ]
+    for path, ids_column, doc_column in datasets:
+        for row in read_rows(path):
+            ids = [value.strip() for value in row.get(ids_column, "").split(";") if value.strip()]
+            for chunk_id in ids:
+                assert chunk_id in chunk_docs, f"{path.name}:{row.get('id')} -> неизвестный chunk_id {chunk_id}"
+            if doc_column and ids and row.get(doc_column):
+                referenced_docs = {chunk_docs[chunk_id] for chunk_id in ids}
+                assert row[doc_column] in referenced_docs, (
+                    f"{path.name}:{row.get('id')} -> expected_doc_id не совпадает с expected_chunk_ids"
+                )
