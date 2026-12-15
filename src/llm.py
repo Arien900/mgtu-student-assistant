@@ -124,7 +124,7 @@ def build_messages(
                 messages.append({"role": role, "content": content[:1500]})
     user = f"ФРАГМЕНТЫ:\n{build_context(chunks)}\n\nТЕКУЩИЙ ВОПРОС: {question}"
     if rewritten and rewritten.lower() != question.lower():
-        user += f"\n(нормализованная формулировка для поиска: {rewritten})"
+        user += f"\n(то есть: {rewritten})"
     messages.append({"role": "user", "content": user})
     return messages
 
