@@ -145,7 +145,7 @@ def resolve_followup(
     """Преобразовать зависимую реплику в самостоятельный поисковый запрос."""
     q = question.strip()
     words = re.findall(r"[A-Za-zА-Яа-яЁё0-9-]+", q)
-    if not history or (len(words) > 7 and not FOLLOWUP_RE.search(q)):
+    if not history or (len(words) > 3 and not FOLLOWUP_RE.search(q)):
         return q
     recent = []
     for item in history[-6:]:
