@@ -168,7 +168,7 @@ def _rag(
     if not context:
         # Отказ без генерации ответа. Короткая проверка темы (несколько токенов) решает, какую реплику
         # показать: «нет данных» или «я про учёбу в МГТУ». Для метрик оба случая - refused=true.
-        kind = "no_data" if llm.is_on_topic(q, settings) else "off_topic"
+        kind = "no_data" if llm.is_on_topic(retrieval_query, settings) else "off_topic"
         return _result(msg(kind), refused=True, retrieved=retrieved, started=started)
     context_chunks = [h.chunk for h in context]
     context_ids = [c["chunk_id"] for c in context_chunks]
