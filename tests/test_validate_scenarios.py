@@ -40,3 +40,19 @@ def test_validator_catches_duplicate_and_broken_chunk(tmp_path):
     res = run(str(path))
     assert res.returncode == 1
     assert "одинаковые вопросы" in res.stdout and "nope-9999-01" in res.stdout
+
+
+def test_draft_q066_is_not_near_duplicate_of_q008():
+    """Черновик 100 сценариев: новая формулировка q066 (согласована 15.12) не почти-дубль q008."""
+    import csv
+
+    draft = ROOT / "benchmark" / "scenarios_100_draft_2026-12-13.csv"
+    with draft.open(encoding="utf-8", newline="") as fh:
+        rows = {r["id"]: r for r in csv.DictReader(fh)}
+    assert rows["q066"]["question"] == "Подразделением какого института является кафедра лингвистики и перевода?"
+    assert rows["q066"]["expected_chunk_ids"] == rows["q008"]["expected_chunk_ids"] == "struct-0001-02"
+
+    res = run(str(draft))
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "ошибок нет" in res.stdout
+    assert "q008 и q066: почти дубли" not in res.stdout
