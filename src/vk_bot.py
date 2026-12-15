@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 import requests
 
-from src.assistant import answer, warm_up
+from src.assistant import answer, answer_dialogue, warm_up
 from src.config import Settings, settings
 from src.messages import msg
 
@@ -101,9 +101,16 @@ class VkBot:
         answer_fn: Callable[[str], dict[str, Any]] = answer,
         session: requests.Session | None = None,
         send_session: requests.Session | None = None,
+        dialogue_answer_fn: Callable[[str, list[dict[str, str]]], dict[str, Any]] | None = None,
     ):
         self.cfg = cfg
         self.answer_fn = answer_fn
+        # Штатный обработчик использует диалог; внедрённые тестовые обработчики
+        # сохраняют прежнюю сигнатуру answer_fn(question).
+        self.dialogue_answer_fn = dialogue_answer_fn or (answer_dialogue if answer_fn is answer else None)
+        self._history: dict[int, list[dict[str, str]]] = {}
+        self._history_lock = threading.Lock()
+        self.history_messages = 8  # четыре последних обмена
         # requests.Session не потокобезопасна, поэтому у каждого потока своя сессия:
         # poll_http — главный поток (Long Poll, getLongPollServer, ответ «очередь занята»),
         # send_http — рабочий поток (ответы и индикатор «печатает»).
@@ -166,6 +173,21 @@ class VkBot:
             with self._pending_lock:
                 self._pending -= 1
 
+    def _answer_for_peer(self, peer_id: int, text: str) -> dict[str, Any]:
+        if self.dialogue_answer_fn is None:
+            return self.answer_fn(text)
+        with self._history_lock:
+            history = list(self._history.get(peer_id, []))
+        result = self.dialogue_answer_fn(text, history)
+        with self._history_lock:
+            current = self._history.setdefault(peer_id, [])
+            current.extend([
+                {"role": "user", "content": text[:1500]},
+                {"role": "assistant", "content": str(result.get("answer") or "")[:1500]},
+            ])
+            self._history[peer_id] = current[-self.history_messages:]
+        return result
+
     def handle_message(self, message: dict[str, Any]) -> None:
         peer_id = message.get("peer_id") or message.get("from_id")
         if not peer_id:
@@ -180,7 +202,7 @@ class VkBot:
                 keeper = threading.Thread(target=self._keep_typing, args=(peer_id, done), daemon=True)
                 keeper.start()
                 try:
-                    reply = format_reply(self.answer_fn(text))
+                    reply = format_reply(self._answer_for_peer(int(peer_id), text))
                 finally:
                     done.set()
                     keeper.join()  # дальше send_http использует только этот поток
