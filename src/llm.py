@@ -98,11 +98,81 @@ def build_context(chunks: list[dict[str, Any]]) -> str:
     return "\n\n".join(parts)
 
 
-def build_messages(question: str, chunks: list[dict[str, Any]], rewritten: str | None = None) -> list[dict[str, str]]:
-    user = f"ФРАГМЕНТЫ:\n{build_context(chunks)}\n\nВОПРОС: {question}"
+def build_messages(
+    question: str,
+    chunks: list[dict[str, Any]],
+    rewritten: str | None = None,
+    history: list[dict[str, str]] | None = None,
+) -> list[dict[str, str]]:
+    """Собрать сообщения модели; история помогает понять реплики, но не является источником фактов."""
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    if history:
+        messages.append({
+            "role": "system",
+            "content": (
+                "Ниже история диалога. Используй её только для понимания местоимений, "
+                "уточнений и того, к чему относится текущий вопрос. История не является "
+                "достоверной базой фактов: факты для ответа бери только из фрагментов "
+                "базы знаний, приведённых в текущем сообщении. Если в истории есть факт, "
+                "но его нет во фрагментах, не повторяй его как подтверждённый."
+            ),
+        })
+        for item in history[-8:]:
+            role = item.get("role")
+            content = (item.get("content") or "").strip()
+            if role in {"user", "assistant"} and content:
+                messages.append({"role": role, "content": content[:1500]})
+    user = f"ФРАГМЕНТЫ:\n{build_context(chunks)}\n\nТЕКУЩИЙ ВОПРОС: {question}"
     if rewritten and rewritten.lower() != question.lower():
-        user += f"\n(то есть: {rewritten})"
-    return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}]
+        user += f"\n(нормализованная формулировка для поиска: {rewritten})"
+    messages.append({"role": "user", "content": user})
+    return messages
+
+
+FOLLOWUP_RE = re.compile(
+    r"^(?:а\s+)?(?:а\s+что|а\s+где|а\s+когда|а\s+сколько|а\s+как|а\s+это|"
+    r"а\s+там|а\s+если|а\s+для\s+них|а\s+для\s+этого|почему|зачем|"
+    r"а\s+он|а\s+она|а\s+они|а\s+это|там|тогда|туда|это|они|он|она)\b",
+    re.IGNORECASE,
+)
+
+
+def resolve_followup(
+    question: str,
+    history: list[dict[str, str]],
+    cfg: Settings = settings,
+) -> str:
+    """Преобразовать зависимую реплику в самостоятельный поисковый запрос."""
+    q = question.strip()
+    words = re.findall(r"[A-Za-zА-Яа-яЁё0-9-]+", q)
+    if not history or (len(words) > 7 and not FOLLOWUP_RE.search(q)):
+        return q
+    recent = []
+    for item in history[-6:]:
+        role = item.get("role")
+        content = (item.get("content") or "").strip()
+        if role in {"user", "assistant"} and content:
+            recent.append(f"{role}: {content[:700]}")
+    if not recent:
+        return q
+    prompt = (
+        "Ты преобразуешь короткую реплику в самостоятельный поисковый запрос для справочного "
+        "ассистента университета. Используй историю только чтобы восстановить предмет вопроса. "
+        "Не отвечай и не добавляй фактов. Если связи с историей нет, верни исходный вопрос. "
+        "Выведи только один вопрос на русском языке."
+    )
+    messages = [
+        {"role": "system", "content": prompt},
+        {"role": "user", "content": "ИСТОРИЯ:\n" + "\n".join(recent) + "\n\nНОВАЯ РЕПЛИКА: " + q},
+    ]
+    try:
+        resolved = chat(messages, cfg, temperature=0.0, max_tokens=70).strip().strip("«»\"'")
+    except LLMError:
+        return q
+    resolved = resolved.splitlines()[0].strip() if resolved else q
+    if not resolved or len(resolved) > 300 or resolved.lower() == q.lower():
+        return q
+    return resolved
 
 
 TOPIC_PROMPT = (
