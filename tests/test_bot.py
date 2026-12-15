@@ -217,3 +217,29 @@ def test_queue_notice_and_limit():
     release.set()
     bot.pool.shutdown(wait=True)
     assert bot._pending == 0
+
+
+def test_vk_bot_passes_separate_dialogue_history_per_peer():
+    s = FakeSession([])
+    received = []
+
+    def dialogue_answer(question, history):
+        received.append((question, list(history)))
+        return {"answer": f"ответ на: {question}", "sources": []}
+
+    bot = VkBot(
+        settings,
+        answer_fn=lambda q: {"answer": q, "sources": []},
+        dialogue_answer_fn=dialogue_answer,
+        session=s,
+    )
+    bot.handle_message({"peer_id": 10, "text": "Где находится деканат?"})
+    bot.handle_message({"peer_id": 10, "text": "А когда он работает?"})
+    bot.handle_message({"peer_id": 20, "text": "А где столовая?"})
+
+    assert received[0] == ("Где находится деканат?", [])
+    assert received[1][0] == "А когда он работает?"
+    assert received[1][1][0] == {"role": "user", "content": "Где находится деканат?"}
+    assert received[1][1][1]["role"] == "assistant"
+    assert received[2] == ("А где столовая?", [])
+    bot.pool.shutdown(wait=True)
