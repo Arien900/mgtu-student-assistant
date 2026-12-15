@@ -290,3 +290,42 @@ def test_expected_chunk_ids_match_current_kb():
                 assert row[doc_column] in referenced_docs, (
                     f"{path.name}:{row.get('id')} -> expected_doc_id не совпадает с expected_chunk_ids"
                 )
+
+
+def test_calc_metrics_by_category(tmp_path, capsys):
+    """Разбивка HitRate@5 и MRR@5 по категориям совпадает с ручным подсчётом."""
+    fieldnames = list(read_rows(SCENARIOS)[0].keys())
+    rows = [
+        # paraphrase: попадание на 1 месте (1) и на 2 месте (1/2) -> 2/2, (1 + 1/2) / 2 = 0.75
+        dict(id="c1", category="paraphrase", in_kb="yes", expected_chunk_ids="a-01",
+             retrieved_chunk_ids="a-01;b-01;c-01", bot_answer="ответ", refused="false"),
+        dict(id="c2", category="paraphrase", in_kb="yes", expected_chunk_ids="b-01",
+             retrieved_chunk_ids="a-01;b-01;c-01", bot_answer="ответ", refused="false"),
+        # area_schedule: на 3 месте (1/3) и промах (0) -> 1/2, (1/3 + 0) / 2
+        dict(id="c3", category="area_schedule", in_kb="yes", expected_chunk_ids="c-01",
+             retrieved_chunk_ids="a-01;b-01;c-01", bot_answer="ответ", refused="false"),
+        dict(id="c4", category="area_schedule", in_kb="yes", expected_chunk_ids="z-01",
+             retrieved_chunk_ids="a-01;b-01;c-01", bot_answer="ответ", refused="false"),
+        # in_kb=no не входит в выборку поиска, категория not_in_kb не печатается
+        dict(id="c5", category="not_in_kb", in_kb="no", expected_chunk_ids="",
+             retrieved_chunk_ids="a-01", bot_answer="нет данных", refused="true"),
+    ]
+    path = tmp_path / "results_test_categories.csv"
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=fieldnames, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+
+    assert calc_metrics.main([str(path), "--k", "5"]) == 0
+    out = capsys.readouterr().out
+    assert "Поиск по категориям" in out
+    by_cat = out.split("Поиск по категориям", 1)[1].split("Отказы по флагу", 1)[0]
+    lines = {line.split()[0]: " ".join(line.split()) for line in by_cat.splitlines() if line.strip()}
+
+    assert lines["paraphrase"] == "paraphrase HitRate@5: 1.0000 (2/2) MRR@5: 0.7500 (n=2)"
+    schedule_mrr = (1 / 3 + 0) / 2
+    assert lines["area_schedule"] == f"area_schedule HitRate@5: 0.5000 (1/2) MRR@5: {schedule_mrr:.4f} (n=2)"
+    assert "not_in_kb" not in lines
+    # общая метрика: 3 попадания из 4, MRR = (1 + 1/2 + 1/3 + 0) / 4
+    assert "HitRate@5: 0.7500 (3/4)" in out
+    assert f"MRR@5:     {(1 + 0.5 + 1 / 3 + 0) / 4:.4f}" in out
