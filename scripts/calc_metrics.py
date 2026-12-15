@@ -249,6 +249,34 @@ def main(argv: list[str] | None = None) -> int:
         print("  retrieved_chunk_ids пустой у всех вопросов выборки: поиск ничего не вернул")
 
     print()
+    print(f"Поиск по категориям (та же выборка: in_kb=yes и непустой expected_chunk_ids, по retrieved, k={k}):")
+    if "category" not in rows[0]:
+        print("  в файле нет колонки category, разбивка пропущена")
+    else:
+        by_cat: dict[str, list[dict[str, str]]] = {}
+        for row in rows:
+            by_cat.setdefault((row.get("category") or "").strip() or "(без категории)", []).append(row)
+        width = max(len(c) for c in by_cat)
+        shown = 0
+        for cat in sorted(by_cat):
+            crm = retrieval_metrics(by_cat[cat], k, failed_ids)
+            if not crm["n"]:
+                continue
+            shown += 1
+            cn = crm["n"]
+            extra = ""
+            if crm["skipped_failed"]:
+                extra += f"  сбой answer(): {crm['skipped_failed']}"
+            if crm["not_run"]:
+                extra += f"  не прогонялись: {crm['not_run']}"
+            print(
+                f"  {cat:<{width}}  HitRate@{k}: {crm['hits'] / cn:.4f} ({crm['hits']}/{cn})"
+                f"  MRR@{k}: {crm['rr_sum'] / cn:.4f} (n={cn}){extra}"
+            )
+        if not shown:
+            print("  нет прогнанных сценариев выборки")
+
+    print()
     print("Отказы по флагу refused из прогона:")
     rf = refusal_by_flag(rows, failed_ids)
     a, b, total = rf["no"]
