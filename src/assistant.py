@@ -135,11 +135,18 @@ def _rewrite(q: str) -> str | None:
     return text if text and text.lower() != q.lower() else None
 
 
-def _rag(q: str, started: float) -> dict[str, Any]:
+def _rag(
+    q: str,
+    started: float,
+    *,
+    history: list[dict[str, str]] | None = None,
+    search_query: str | None = None,
+) -> dict[str, Any]:
     # --- поиск ---
+    retrieval_query = search_query or q
     try:
         index = retriever.get_index(settings)
-        hits = index.search(q, settings.top_k, settings)
+        hits = index.search(retrieval_query, settings.top_k, settings)
         clarification = _ambiguous_short_reply(q)
         if clarification:
             retrieved = [h.as_retrieved() for h in hits]
@@ -147,7 +154,7 @@ def _rag(q: str, started: float) -> dict[str, Any]:
         rewritten = None
         if hits and hits[0].score < settings.query_rewrite_below:
             # Разговорный вопрос: просим модель переписать его литературно и ищем ещё раз.
-            rewritten = _rewrite(q)
+            rewritten = _rewrite(retrieval_query)
             if rewritten:
                 again = index.search(rewritten, settings.top_k, settings)
                 if again and again[0].score > hits[0].score:
@@ -168,7 +175,7 @@ def _rag(q: str, started: float) -> dict[str, Any]:
 
     # --- генерация ---
     try:
-        raw = llm.chat(llm.build_messages(q, context_chunks, rewritten), settings)
+        raw = llm.chat(llm.build_messages(q, context_chunks, rewritten, history=history), settings)
     except llm.LLMError as exc:
         best = context_chunks[0]
         return _result(
@@ -206,11 +213,14 @@ def _rag(q: str, started: float) -> dict[str, Any]:
     return _result(text, sources=sources, retrieved=retrieved, context_chunk_ids=context_ids, started=started)
 
 
-def answer(question: str) -> dict[str, Any]:
-    """Ответить на вопрос пользователя. Возвращает dict по контракту. Исключения наружу не выходят."""
+def _answer_internal(
+    question: str,
+    *,
+    history: list[dict[str, str]] | None = None,
+    search_query: str | None = None,
+) -> dict[str, Any]:
     started = time.perf_counter()
     q = (question or "").strip()
-
     try:
         if not q:
             result = _result(msg("empty_message"), started=started)
@@ -221,12 +231,28 @@ def answer(question: str) -> dict[str, Any]:
         elif _TRANSLATION_REQUEST_RE.search(q):
             result = _result(msg("unsupported_task"), refused=True, started=started)
         else:
-            result = _rag(q, started)
-    except Exception as exc:  # бот не должен падать из-за одного вопроса
+            result = _rag(q, started, history=history, search_query=search_query)
+    except Exception as exc:
         result = _result(msg("error"), error=f"{type(exc).__name__}: {exc}", started=started)
-
     _log(q, result)
     return result
+
+
+def answer(question: str) -> dict[str, Any]:
+    """Ответить на отдельный вопрос; публичный контракт benchmark не меняется."""
+    return _answer_internal(question)
+
+
+def answer_dialogue(question: str, history: list[dict[str, str]]) -> dict[str, Any]:
+    """Ответить с учётом предыдущих реплик, сохраняя прежний формат результата."""
+    q = (question or "").strip()
+    if not q or not history or _GREETING_RE.match(q) or _TRANSLATION_REQUEST_RE.search(q):
+        return _answer_internal(q)
+    try:
+        search_query = llm.resolve_followup(q, history, settings)
+    except Exception:
+        search_query = q
+    return _answer_internal(q, history=history, search_query=search_query)
 
 
 def warm_up() -> None:
