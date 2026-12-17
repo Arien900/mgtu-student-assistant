@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -243,16 +244,68 @@ def answer(question: str) -> dict[str, Any]:
     return _answer_internal(question)
 
 
+# Кэш ответов на самостоятельные вопросы (кнопки частых вопросов, повторы): ответ за доли секунды
+# вместо 10-30 с генерации на CPU. Только для бота: answer() (benchmark) кэш не использует,
+# иначе исказились бы latency_ms. Ключ включает версию базы и модель, поэтому смена базы
+# или модели сбрасывает кэш сама. Ошибки и ответы-фолбэки не кэшируются.
+CACHE_TTL_S = 60 * 60
+CACHE_MAX = 500
+_cache: dict[tuple[str, str, str, str], tuple[float, dict[str, Any]]] = {}
+_cache_lock = threading.Lock()
+
+
+def _cache_key(q: str) -> tuple[str, str, str, str]:
+    norm = " ".join(re.findall(r"[a-zа-яё0-9]+", q.lower().replace("ё", "е")))
+    return (norm, settings.kb_version, retriever.current_kb_hash(), settings.llm_model)
+
+
+def _cache_get(q: str) -> dict[str, Any] | None:
+    key = _cache_key(q)
+    with _cache_lock:
+        item = _cache.get(key)
+        if item and time.monotonic() - item[0] < CACHE_TTL_S:
+            return dict(item[1])
+        _cache.pop(key, None)
+    return None
+
+
+def _cache_put(q: str, result: dict[str, Any]) -> None:
+    if result.get("error") or not result.get("retrieved"):
+        return
+    with _cache_lock:
+        _cache[_cache_key(q)] = (time.monotonic(), dict(result))
+        while len(_cache) > CACHE_MAX:
+            _cache.pop(next(iter(_cache)))
+
+
+def clear_cache() -> None:
+    with _cache_lock:
+        _cache.clear()
+
+
 def answer_dialogue(question: str, history: list[dict[str, str]]) -> dict[str, Any]:
     """Ответить с учётом предыдущих реплик, сохраняя прежний формат результата."""
     q = (question or "").strip()
-    if not q or not history or _GREETING_RE.match(q) or _TRANSLATION_REQUEST_RE.search(q):
+    if not q or _GREETING_RE.match(q) or _TRANSLATION_REQUEST_RE.search(q):
         return _answer_internal(q)
-    try:
-        search_query = llm.resolve_followup(q, history, settings)
-    except Exception:
-        search_query = q
-    return _answer_internal(q, history=history, search_query=search_query)
+    search_query = q
+    if history:
+        try:
+            search_query = llm.resolve_followup(q, history, settings)
+        except Exception:
+            search_query = q
+    standalone = search_query == q  # вопрос понятен без истории -> ответ можно переиспользовать
+    if standalone:
+        started = time.perf_counter()
+        cached = _cache_get(q)
+        if cached is not None:
+            cached["latency_ms"] = int((time.perf_counter() - started) * 1000)
+            _log(q, {**cached, "cached": True})
+            return cached
+    result = _answer_internal(q, history=history or None, search_query=None if standalone else search_query)
+    if standalone:
+        _cache_put(q, result)
+    return result
 
 
 def warm_up() -> None:

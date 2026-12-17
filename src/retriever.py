@@ -293,6 +293,11 @@ def get_index(cfg: Settings = settings) -> Index:
         return _index
 
 
+def current_kb_hash() -> str:
+    """Хэш текущего файла базы: меняется при любой правке chunks.jsonl (ключ кэша ответов)."""
+    return _file_hash(CHUNKS_FILE)
+
+
 def _file_hash(path: Path) -> str:
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()

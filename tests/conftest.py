@@ -101,3 +101,13 @@ def fake_ollama(tmp_path, monkeypatch) -> FakeOllama:
     monkeypatch.setattr(retriever, "embed", fake.embed)
     monkeypatch.setattr(llm, "chat", fake.chat)
     return fake
+
+
+@pytest.fixture(autouse=True)
+def clear_answer_cache():
+    """Кэш ответов бота общий на процесс: каждый тест начинает с пустого."""
+    from src import assistant
+
+    assistant.clear_cache()
+    yield
+    assistant.clear_cache()
