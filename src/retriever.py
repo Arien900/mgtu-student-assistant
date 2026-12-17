@@ -42,6 +42,7 @@ class RetrievalError(RuntimeError):
 # Студенты пишут «скока преподов в унике», а в базе «преподаватели университета».
 # bge-m3 часть сленга понимает и сама, но явная замена делает поиск устойчивее и дешевле,
 # чем переписывать вопрос моделью. Ключ - начало слова (регистр не важен).
+# Встроенный минимум; полный словарь (сотни слов) лежит в data/slang.csv и дополняет его.
 SLANG: dict[str, str] = {
     "скока": "сколько",
     "скоко": "сколько",
@@ -88,7 +89,7 @@ SLANG: dict[str, str] = {
     "каб": "кабинет аудитория",
     "ауд": "аудитория",
     "практос": "практика",
-    "диплом": "выпускная квалификационная работа",
+    "диплом": "диплом выпускная квалификационная работа",
     "вкр": "выпускная квалификационная работа",
     "курсач": "курсовая работа",
     "курсов": "курсовая работа",
@@ -97,6 +98,35 @@ SLANG: dict[str, str] = {
     "отчисл": "отчисление",
     "академ": "академический отпуск",
 }
+SLANG_FILE = Path(__file__).resolve().parents[1] / "data" / "slang.csv"
+SLANG_EXACT: dict[str, str] = {}
+SLANG_PHRASES: dict[str, str] = {}
+
+
+def _load_slang_file(path: Path = SLANG_FILE) -> int:
+    """Подгрузить data/slang.csv: key,normal,match(prefix|exact),category. Возвращает число записей."""
+    import csv
+
+    if not path.exists():
+        return 0
+    n = 0
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        for row in csv.DictReader(f):
+            key = (row.get("key") or "").strip().lower()
+            norm = (row.get("normal") or "").strip()
+            if not key or not norm:
+                continue
+            if " " in key:
+                SLANG_PHRASES[key] = norm
+            elif (row.get("match") or "prefix").strip() == "exact":
+                SLANG_EXACT[key] = norm
+            else:
+                SLANG.setdefault(key, norm)
+            n += 1
+    return n
+
+
+SLANG_FILE_ENTRIES = _load_slang_file()
 _SLANG_PREFIXES = sorted(SLANG, key=len, reverse=True)
 # Однословные запросы слишком неоднозначны для обычного embedding-поиска.
 # Добавляем тематические термины для retrieval, но сам ответ не генерируем:
@@ -107,7 +137,7 @@ SHORT_QUERY_EXPANSIONS = {
 }
 _WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9-]+")
 # Слова, которые нельзя трактовать как сленг, хотя они начинаются похоже.
-_SLANG_STOP = {"парк", "парковка", "парадный", "прав", "праве", "права", "правила", "правило", "долго", "долгий"}
+_SLANG_STOP = {"академия", "академии", "академию", "академией", "парк", "парковка", "парадный", "прав", "праве", "права", "правила", "правило", "долго", "долгий"}
 
 
 # Падежные окончания: короткий ключ («пар», «уник») совпадает только с ними, иначе «пар»
@@ -138,12 +168,21 @@ def normalize_query(text: str) -> str:
         low = word.lower()
         if low in _SLANG_STOP:
             continue
+        exact = SLANG_EXACT.get(low)
+        if exact is not None:
+            if exact.lower() != low:
+                out.append(exact)
+            continue
         for prefix in _SLANG_PREFIXES:
             if _slang_match(low, prefix):
                 norm = SLANG[prefix]
                 if norm.lower() != low:
                     out.append(norm)
                 break
+    low_text = " ".join(w.lower() for w in words)
+    for phrase, norm in SLANG_PHRASES.items():
+        if f" {phrase} " in f" {low_text} " and norm.lower() not in low_text:
+            out.append(norm)
     normalized = " ".join(out)
     if len(words) == 1:
         expansion = SHORT_QUERY_EXPANSIONS.get(words[0].lower())

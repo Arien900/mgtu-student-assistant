@@ -377,3 +377,38 @@ def test_answer_with_caveat_is_not_refusal(partial_answer, fake_ollama):
 ])
 def test_refusal_in_first_sentence_detected(refusal):
     assert llm.classify(refusal) == "no_data"
+
+
+# ---------- словарь сленга data/slang.csv ----------
+
+def test_slang_file_is_large_and_well_formed():
+    import csv
+
+    with retriever.SLANG_FILE.open(encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    keys = [r["key"] for r in rows]
+    assert len(rows) >= 400
+    assert len(keys) == len(set(keys)), "ключи словаря не должны повторяться"
+    assert all(r["match"] in {"prefix", "exact"} and r["normal"] and r["category"] for r in rows)
+    assert retriever.SLANG_FILE_ENTRIES == len(rows)
+
+
+@pytest.mark.parametrize("query,expected", [
+    ("скока стипухи платят первакам", ["стипендия", "первокурсник", "выплата"]),
+    ("где деки игдит", ["деканат", "Институт горного дела и транспорта"]),
+    ("завалил матан чо делать", ["академическая задолженность", "математический анализ", "что"]),
+    ("как перевестись на бюджет с платки", ["перевод", "платное обучение"]),
+    ("где взять справку для военкомата", ["военный учёт"]),
+    ("есть ли вайфай в общаге", ["wi-fi", "общежитие"]),
+    ("потерял студак", ["студенческий билет"]),
+])
+def test_slang_file_expands_student_words(query, expected):
+    norm = retriever.normalize_query(query)
+    assert all(word in norm for word in expected), norm
+
+
+@pytest.mark.parametrize("query", ["Российская академия наук", "забыл пароль от почты на сайте"])
+def test_slang_file_keeps_plain_words(query):
+    norm = retriever.normalize_query(query).lower()
+    assert "академический отпуск" not in norm
+    assert "пароль доступ" not in norm
