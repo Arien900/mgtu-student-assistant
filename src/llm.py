@@ -305,15 +305,36 @@ def classify(text: str) -> str | None:
     if head.startswith(NO_DATA_MARKER) or head.replace(" ", "_").startswith(NO_DATA_MARKER):
         return "no_data"
 
+    # Естественные формулировки отказа ищем только в ПЕРВОЙ фразе ответа: «В моей базе нет
+    # сведений о ...». Оговорка после фактов («... 3078 руб. [1] Сроки выплаты не указаны»)
+    # - это полезный ответ с источником, а не отказ: иначе источники пропадут, а метрики
+    # засчитают правильный ответ как отказ.
+    first = _first_sentence(text)
+    grounded = bool(_CITATION_RE.search(first))
     natural_no_data = (
-        r"\bв\s+(?:моей\s+)?базе\s+(?:нет|не\s+(?:указан\w*|приведен\w*|содерж\w*))",
-        r"\bнет\s+(?:точн\w+\s+)?(?:информац\w*|сведен\w*|данн\w*)",
-        r"\b(?:точн\w*\s+)?(?:дат[а-я]*|срок[а-я]*|маршрут[а-я]*|фио|перечень|комплект)\b.{0,120}\b(?:нет|не\s+указан\w*|не\s+приведен\w*|не\s+содерж\w*)",
-        r"\b(?:не\s+указан\w*|не\s+приведен\w*|не\s+содерж\w*)\b.{0,80}\bв\s+(?:моей\s+)?базе\b",
+        r"\bв\s+(?:моей\s+)?базе\s+(?:знаний\s+)?(?:нет|не\s+(?:указан\w*|приведен\w*|содерж\w*))",
+        r"^(?:к\s+сожалению,?\s+)?нет\s+(?:точн\w+\s+|надёжн\w+\s+|надежн\w+\s+)?"
+        r"(?:информац\w*|сведен\w*|данн\w*|числ\w*|количеств\w*)",
+        r"\b(?:не\s+указан\w*|не\s+приведен\w*|не\s+содерж\w*|отсутству\w*)\b.{0,80}\bв\s+(?:моей\s+)?базе\b",
     )
-    if any(re.search(pattern, text, flags=re.IGNORECASE | re.DOTALL) for pattern in natural_no_data):
+    if any(re.search(p, first, flags=re.IGNORECASE) for p in natural_no_data):
+        return "no_data"
+    # Самый широкий шаблон («точных дат ... нет») - только если в первой фразе нет ссылки на фрагмент.
+    loose = (
+        r"\b(?:точн\w*\s+)?(?:дат[а-я]*|срок[а-я]*|маршрут[а-я]*|фио|перечн\w*|перечень|комплект)\b"
+        r".{0,120}\b(?:нет|не\s+указан\w*|не\s+приведен\w*|не\s+содерж\w*)\b"
+    )
+    if not grounded and re.search(loose, first, flags=re.IGNORECASE):
         return "no_data"
     return None
+
+
+def _first_sentence(text: str) -> str:
+    """Первая фраза ответа (без маркдауна в начале)."""
+    body = text.strip().lstrip("«»\"'*-• ").strip()
+    m = re.search(r"[.!?](?:\s*\[\d+\])*\s+(?=[А-ЯЁA-Z])", body)
+    return body[: m.end()].strip() if m else body
+
 
 def cited_numbers(text: str, n_chunks: int) -> list[int]:
     """Номера фрагментов [n], на которые сослалась модель, в порядке первого упоминания."""

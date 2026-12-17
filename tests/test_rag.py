@@ -355,3 +355,25 @@ def test_explicit_natural_language_no_data_sets_refused(natural_answer, fake_oll
 def test_natural_no_data_classifier_does_not_match_unrelated_negation():
     assert llm.classify("Сведений о цене нет, но расписание доступно [1].") is None
     assert llm.classify("Справку можно получить в личном кабинете [1].") is None
+
+
+@pytest.mark.parametrize("partial_answer", [
+    "Академическая стипендия составляет 3078 руб. [1] Информации о сроках выплаты в базе нет.",
+    "Справку можно заказать в Центре единого окна [1]. Срок изготовления не указан, уточните при подаче.",
+    "Пересдача проводится по графику кафедры [1]. Точной даты нет, её назначает преподаватель.",
+    "Даты пересдач назначает кафедра, отдельного графика нет [1].",
+])
+def test_answer_with_caveat_is_not_refusal(partial_answer, fake_ollama):
+    # Факты с источником + оговорка о недостающих деталях - это ответ, а не отказ.
+    fake_ollama.reply = partial_answer
+    res = answer("Как получить справку?")
+    assert res["refused"] is False
+    assert res["sources"]
+
+
+@pytest.mark.parametrize("refusal", [
+    "Нет точного числа преподавателей в университете в моей базе, но списки есть на сайте [1].",
+    "К сожалению, в моей базе нет информации о стоимости общежития.",
+])
+def test_refusal_in_first_sentence_detected(refusal):
+    assert llm.classify(refusal) == "no_data"
