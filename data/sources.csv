@@ -29,3 +29,41 @@ stip-0003,stipendii,Положение об образовательном по�
 prac-0004,practice_career,Порядок практической подготовки в Многопрофильном колледже,https://career.magtu.ru/wp-content/uploads/2025/04/organiz_spo.pdf#page=7,,,2026-12-10,actual,data/raw/prac-0004.md
 serv-0003,services,Электронный кабинет и библиотечные ресурсы МГТУ,https://magtu.ru/sveden/objects/purposeeios.html,,,2026-12-10,actual,data/raw/serv-0003.md
 life-0003,student_life,Положение об объединённом совете обучающихся,https://www.fil.magtu.ru/vneuchebnaya-deyatelnost/ob-edinennyj-sovet-obuchayushchikhsya.html,,,2026-12-10,actual,data/raw/life-0003.md
+camp-0004,campus,Студенческий городок и общежития МГТУ,https://magtu.ru/student/bakalavriat-spetsialitet-magistratura/obshchezhitiya.html,2014-05-28,2026-09-29,2026-12-17,actual,data/raw/camp-0004.md
+sch-0003,schedule,Расписание звонков МГТУ,https://magtu.ru/student/bakalavriat-spetsialitet-magistratura/raspisanie-zvonkov.html,2014-04-18,2025-08-12,2026-12-17,actual,data/raw/sch-0003.md
+sch-0004,schedule,Расписание занятий и промежуточной аттестации,https://magtu.ru/student/bakalavriat-spetsialitet-magistratura/raspisanie-zanyatij-2021.html,2014-04-18,2025-08-12,2026-12-17,actual,data/raw/sch-0004.md
+sch-0005,schedule,Расписание консультаций преподавателей,https://magtu.ru/student/bakalavriat-spetsialitet-magistratura/raspisanie-konsultatsij-prepodavatelej.html,2015-11-27,2023-08-22,2026-12-17,actual,data/raw/sch-0005.md
+study-0006,study_process,Государственная итоговая аттестация (ГИА),https://magtu.ru/student/bakalavriat-spetsialitet-magistratura/gosudarstvennaya-itogovaya-attestatsiya.html,2022-03-29,2026-12-07,2026-12-17,actual,data/raw/study-0006.md
+study-0007,study_process,Второе высшее образование,https://magtu.ru/student/bakalavriat-spetsialitet-magistratura/vtoroe-vysshee-obrazovanie.html,2017-11-08,2022-06-30,2026-12-17,actual,data/raw/study-0007.md
+study-0008,study_process,Обучение студентов с ОВЗ и инвалидностью,https://magtu.ru/student-ovz.html,2017-07-26,2026-06-15,2026-12-17,actual,data/raw/study-0008.md
+struct-0003,structure,"Институты, факультеты и кафедры МГТУ",https://magtu.ru/sveden/struct/instituty-fakultety-kafedry.html,2014-04-18,2025-10-16,2026-12-17,actual,data/raw/struct-0003.md
+struct-0004,structure,Ректорат МГТУ,https://magtu.ru/sveden/struct/rektorat.html,,2026-03-13,2026-12-17,actual,data/raw/struct-0004.md
+struct-0005,structure,Многопрофильный колледж МГТУ,https://magtu.ru/student/mpk/mnogoprofilnyj-kolledzh.html,2014-04-18,2026-11-18,2026-12-17,actual,data/raw/struct-0005.md
+struct-0006,structure,Реквизиты и официальный адрес университета,https://magtu.ru/rq.html,2014-04-18,2026-07-29,2026-12-17,actual,data/raw/struct-0006.md
+docs-0004,documents,Инструкция студенту при получении диплома,https://magtu.ru/alumni/instruktsiya-studentu-pri-poluchenii-diploma-i-prilozheniya-k-diplomu.html,2016-06-02,2023-10-09,2026-12-17,actual,data/raw/docs-0004.md
+docs-0005,documents,Получение оригиналов документов об образовании,https://magtu.ru/alumni/poluchenie-originalov-dokumentov-ob-obrazovanii.html,2020-07-02,2024-05-15,2026-12-17,actual,data/raw/docs-0005.md
+docs-0006,documents,Платные образовательные услуги: оплата обучения и справка для налогового вычета,https://magtu.ru/sveden/paid_edu.html,2017-10-26,2026-11-25,2026-12-17,actual,data/raw/docs-0006.md
+stip-0004,stipendii,Стипендии и меры поддержки (раздел «Сведения об образовательной организации»),https://magtu.ru/sveden/grants.html,2014-05-28,2026-09-21,2026-12-17,actual,data/raw/stip-0004.md
+stip-0005,stipendii,Поддержка молодых семей,https://magtu.ru/sveden/grants/podderzhka-molodykh-semej.html,2025-07-25,2026-06-18,2026-12-17,actual,data/raw/stip-0005.md
+life-0004,student_life,Профсоюзная организация студентов и аспирантов (профком),https://magtu.ru/campus/profsojuzy/pervichnaya-profsoyuznaya-organizatsiya-studentov-i-aspirantov-mgtu-im-g-i-nosova.html,2014-05-30,2026-02-12,2026-12-17,actual,data/raw/life-0004.md
+life-0005,student_life,Центр студенческих инициатив «Пирамида» и психологическая помощь,https://magtu.ru/campus/tssi-piramida.html,2025-07-25,2026-10-21,2026-12-17,actual,data/raw/life-0005.md
+life-0006,student_life,Студенческие организации МГТУ,https://magtu.ru/campus/studencheskie-organizatsii.html,2017-10-25,2023-09-12,2026-12-17,actual,data/raw/life-0006.md
+life-0007,student_life,Штаб #МыВместе и волонтёрский центр,https://magtu.ru/campus/myvmeste.html,2022-10-20,2022-10-20,2026-12-17,actual,data/raw/life-0007.md
+life-0008,student_life,ГТО в МГТУ,https://magtu.ru/campus/gto.html,2019-01-09,2022-04-11,2026-12-17,actual,data/raw/life-0008.md
+life-0009,student_life,ФОК с бассейном «Университетский»,https://magtu.ru/sveden/struct/strukturnye-podrazdeleniya/sluzhby/sotcialnye-sluzhby/fok.html,2025-10-23,2026-10-06,2026-12-17,actual,data/raw/life-0009.md
+life-0010,student_life,Учебно-оздоровительный центр «Юность»,https://magtu.ru/sveden/struct/strukturnye-podrazdeleniya/sluzhby/sotcialnye-sluzhby/uchebno-ozdorovitelnyj-tsentr-yunost.html,2014-05-28,2025-03-11,2026-12-17,actual,data/raw/life-0010.md
+life-0011,student_life,Комната матери и ребёнка,https://magtu.ru/student/komnata-materi-i-rebenka.html,2025-03-10,2026-09-17,2026-12-17,actual,data/raw/life-0011.md
+life-0012,student_life,Кампусная карта,https://magtu.ru/actual/kampusnaya-karta.html,2016-09-02,2026-08-27,2026-12-17,actual,data/raw/life-0012.md
+prac-0005,practice_career,Центр карьеры и взаимодействия с партнёрами,https://magtu.ru/campus/tsentr-karery-i-vzaimodejstviya-s-partnerami.html,2014-06-11,2025-10-15,2026-12-17,actual,data/raw/prac-0005.md
+serv-0004,services,Отдел по мобилизационной работе: воинский учёт,https://magtu.ru/sveden/struct/strukturnye-podrazdeleniya/sluzhby/sotcialnye-sluzhby/otdel-po-mobilizatsionnoj-rabote.html,2019-08-12,2026-12-08,2026-12-17,actual,data/raw/serv-0004.md
+serv-0005,services,Электронная информационно-образовательная среда и библиотечные системы,https://magtu.ru/student/bakalavriat-spetsialitet-magistratura/eios.html,2017-10-25,2026-10-09,2026-12-17,actual,data/raw/serv-0005.md
+staff-0003,staff,Руководители институтов и факультетов МГТУ,https://magtu.ru/sveden/struct.html,2014-08-05,2026-12-11,2026-12-17,actual,data/raw/staff-0003.md
+staff-0004,staff,Заведующие кафедрами: Институт горного дела и транспорта,https://magtu.ru/sveden/struct.html,2014-08-05,2026-12-11,2026-12-17,actual,data/raw/staff-0004.md
+staff-0005,staff,Заведующие кафедрами: Институт энергетики и автоматизированных систем,https://magtu.ru/sveden/struct.html,2014-08-05,2026-12-11,2026-12-17,actual,data/raw/staff-0005.md
+staff-0006,staff,"Заведующие кафедрами: Институт строительства, архитектуры и искусства",https://magtu.ru/sveden/struct.html,2014-08-05,2026-12-11,2026-12-17,actual,data/raw/staff-0006.md
+staff-0007,staff,"Заведующие кафедрами: Институт металлургии, машиностроения и материалообработки",https://magtu.ru/sveden/struct.html,2014-08-05,2026-12-11,2026-12-17,actual,data/raw/staff-0007.md
+staff-0008,staff,Заведующие кафедрами: Институт естествознания и стандартизации,https://magtu.ru/sveden/struct.html,2014-08-05,2026-12-11,2026-12-17,actual,data/raw/staff-0008.md
+staff-0009,staff,Заведующие кафедрами: Институт гуманитарного образования,https://magtu.ru/sveden/struct.html,2014-08-05,2026-12-11,2026-12-17,actual,data/raw/staff-0009.md
+staff-0010,staff,Заведующие кафедрами: Институт экономики и управления,https://magtu.ru/sveden/struct.html,2014-08-05,2026-12-11,2026-12-17,actual,data/raw/staff-0010.md
+staff-0011,staff,Заведующие кафедрами: Факультет физической культуры и спортивного мастерства,https://magtu.ru/sveden/struct.html,2014-08-05,2026-12-11,2026-12-17,actual,data/raw/staff-0011.md
+serv-0006,services,Службы и подразделения МГТУ: руководители и контакты,https://magtu.ru/sveden/struct.html,2014-08-05,2026-12-11,2026-12-17,actual,data/raw/serv-0006.md
