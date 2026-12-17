@@ -9,8 +9,12 @@ Long Poll не требует белого IP и открытых портов: 
 """
 from __future__ import annotations
 
+import json
 import logging
 import random
+import re
+import uuid
+from datetime import datetime, timezone
 import sys
 import threading
 import time
@@ -19,8 +23,9 @@ from typing import Any, Callable
 
 import requests
 
-from src.assistant import answer, answer_dialogue, warm_up
+from src.assistant import _GREETING_RE, answer, answer_dialogue, warm_up
 from src.config import Settings, settings
+from src.dialogue import DialogueMemory
 from src.messages import msg
 
 API_URL = "https://api.vk.com/method/"
@@ -28,10 +33,70 @@ VK_MESSAGE_LIMIT = 4096  # максимальная длина одного со
 SAFE_CHUNK = 4000        # режем с запасом
 LONGPOLL_WAIT = 25       # секунд ожидания событий на сервере ВК
 TYPING_INTERVAL = 5      # как часто продлевать «печатает», пока модель думает
+MAX_PER_PEER = 3  # больше вопросов в очереди от одного человека не принимаем (флуд)
 MAX_QUEUE = 20           # больше вопросов в очереди не берём, просим написать позже
 # Временные ошибки VK API: ждём и повторяем (1 неизвестная, 6 слишком много запросов,
 # 9 флуд-контроль, 10 внутренняя ошибка сервера ВК)
 RETRYABLE_VK_ERRORS = {1, 6, 9, 10}
+
+# Команды, которые бот обрабатывает сам, без поиска по базе.
+RESET_RE = re.compile(
+    r"^\s*/?(сброс|сбросить(\s+диалог)?|reset|новая\s+тема|начать\s+заново|забудь(\s+вс[её])?)\s*[.!]*\s*$",
+    re.IGNORECASE,
+)
+HELP_RE = re.compile(
+    r"^\s*/?(помощь|help|меню|команды|что\s+ты\s+умеешь|что\s+умеешь|как\s+пользоваться)\s*[.!?]*\s*$",
+    re.IGNORECASE,
+)
+# Ошибки VK API, когда клавиатура недоступна (отключены возможности ботов, старый клиент).
+KEYBOARD_ERRORS = {911, 912, 913}
+
+
+def _button(label: str, color: str = "secondary", payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    action: dict[str, Any] = {"type": "text", "label": label}
+    if payload:
+        action["payload"] = json.dumps(payload, ensure_ascii=False)
+    return {"action": action, "color": color}
+
+
+# Постоянная клавиатура: частые вопросы одним нажатием (текст кнопки уходит боту как вопрос).
+MAIN_KEYBOARD = json.dumps(
+    {
+        "one_time": False,
+        "buttons": [
+            [_button("Как получить справку?", "primary"), _button("Какие есть стипендии?", "primary")],
+            [_button("Где расписание занятий?", "primary"), _button("Где схема корпусов?", "primary")],
+            [_button("Помощь"), _button("Сбросить диалог")],
+        ],
+    },
+    ensure_ascii=False,
+)
+
+
+def feedback_keyboard(answer_id: str) -> str:
+    """Кнопки оценки под ответом. Оценки пишутся в logs/feedback.jsonl."""
+    return json.dumps(
+        {
+            "inline": True,
+            "buttons": [[
+                _button("👍 Помогло", "positive", {"fb": "up", "id": answer_id}),
+                _button("👎 Не помогло", "negative", {"fb": "down", "id": answer_id}),
+            ]],
+        },
+        ensure_ascii=False,
+    )
+
+
+def parse_payload(message: dict[str, Any]) -> dict[str, Any]:
+    raw = message.get("payload")
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
 
 log = logging.getLogger("vk_bot")
 
@@ -108,9 +173,11 @@ class VkBot:
         # Штатный обработчик использует диалог; внедрённые тестовые обработчики
         # сохраняют прежнюю сигнатуру answer_fn(question).
         self.dialogue_answer_fn = dialogue_answer_fn or (answer_dialogue if answer_fn is answer else None)
-        self._history: dict[int, list[dict[str, str]]] = {}
-        self._history_lock = threading.Lock()
-        self.history_messages = 8  # четыре последних обмена
+        self.memory = DialogueMemory()  # история по каждому собеседнику, с TTL и лимитами
+        # последние ответы для кнопок оценки: answer_id -> (peer_id, вопрос, ответ)
+        self._answers: dict[str, tuple[int, str, str]] = {}
+        self._answers_lock = threading.Lock()
+        self.keyboards_enabled = True  # выключается, если ВК отклонил клавиатуру
         # requests.Session не потокобезопасна, поэтому у каждого потока своя сессия:
         # poll_http — главный поток (Long Poll, getLongPollServer, ответ «очередь занята»),
         # send_http — рабочий поток (ответы и индикатор «печатает»).
@@ -120,6 +187,8 @@ class VkBot:
         # LLM на CPU обрабатывает запросы по одному; очередь не блокирует опрос ВК.
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="answer")
         self._pending = 0  # вопросов в работе и в очереди
+        self._pending_by_peer: dict[Any, int] = {}  # защита от флуда одним пользователем
+        self.max_per_peer = MAX_PER_PEER
         self._pending_lock = threading.Lock()
         self.typing_interval = TYPING_INTERVAL
         self.max_queue = MAX_QUEUE
@@ -144,15 +213,28 @@ class VkBot:
         if not keep_ts or self.ts is None:
             self.ts = info["ts"]
 
-    def send(self, peer_id: int, text: str, *, http: requests.Session | None = None) -> None:
-        for part in split_message(text) or [msg("error")]:
-            self.api(
-                "messages.send",
-                http=http or self.send_http,
-                peer_id=peer_id,
-                message=part,
-                random_id=random.randint(1, 2**31 - 1),
-            )
+    def send(
+        self,
+        peer_id: int,
+        text: str,
+        *,
+        http: requests.Session | None = None,
+        keyboard: str | None = None,
+    ) -> None:
+        parts = split_message(text) or [msg("error")]
+        for n, part in enumerate(parts, 1):
+            params: dict[str, Any] = {"peer_id": peer_id, "message": part, "random_id": random.randint(1, 2**31 - 1)}
+            if keyboard and n == len(parts) and self.keyboards_enabled:  # клавиатура под последней частью
+                params["keyboard"] = keyboard
+            try:
+                self.api("messages.send", http=http or self.send_http, **params)
+            except VkApiError as exc:
+                if "keyboard" not in params or exc.code not in KEYBOARD_ERRORS:
+                    raise
+                log.warning("ВК не принял клавиатуру (%s), отправляю без неё", exc)
+                self.keyboards_enabled = False
+                params.pop("keyboard")
+                self.api("messages.send", http=http or self.send_http, **params)
 
     def typing(self, peer_id: int) -> None:
         try:
@@ -170,31 +252,75 @@ class VkBot:
         try:
             self.handle_message(message)
         finally:
+            peer_id = message.get("peer_id") or message.get("from_id")
             with self._pending_lock:
                 self._pending -= 1
+                left = self._pending_by_peer.get(peer_id, 1) - 1
+                if left > 0:
+                    self._pending_by_peer[peer_id] = left
+                else:
+                    self._pending_by_peer.pop(peer_id, None)
 
     def _answer_for_peer(self, peer_id: int, text: str) -> dict[str, Any]:
         if self.dialogue_answer_fn is None:
             return self.answer_fn(text)
-        with self._history_lock:
-            history = list(self._history.get(peer_id, []))
+        history = self.memory.get(peer_id)
         result = self.dialogue_answer_fn(text, history)
-        with self._history_lock:
-            current = self._history.setdefault(peer_id, [])
-            current.extend([
-                {"role": "user", "content": text[:1500]},
-                {"role": "assistant", "content": str(result.get("answer") or "")[:1500]},
-            ])
-            self._history[peer_id] = current[-self.history_messages:]
+        self.memory.add_exchange(peer_id, text, str(result.get("answer") or ""))
         return result
+
+    def _remember_answer(self, peer_id: int, question: str, reply: str) -> str:
+        answer_id = uuid.uuid4().hex[:12]
+        with self._answers_lock:
+            self._answers[answer_id] = (peer_id, question, reply)
+            while len(self._answers) > 2000:  # храним только недавние ответы
+                self._answers.pop(next(iter(self._answers)))
+        return answer_id
+
+    def _save_feedback(self, peer_id: int, payload: dict[str, Any]) -> None:
+        """Оценка ответа -> logs/feedback.jsonl (для разбора ошибок и статистики на защите)."""
+        with self._answers_lock:
+            known = self._answers.get(str(payload.get("id")))
+        record = {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "peer_id": peer_id,
+            "rating": "up" if payload.get("fb") == "up" else "down",
+            "answer_id": payload.get("id"),
+            "question": known[1] if known else None,
+            "answer": known[2] if known else None,
+        }
+        try:
+            self.cfg.log_dir.mkdir(parents=True, exist_ok=True)
+            with (self.cfg.log_dir / "feedback.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError:
+            log.exception("Не удалось записать оценку")
+
+    def _command_reply(self, peer_id: int, text: str, payload: dict[str, Any]) -> str | None:
+        """Ответ на служебную команду или None, если это обычный вопрос."""
+        if payload.get("fb") in ("up", "down"):
+            self._save_feedback(peer_id, payload)
+            return msg("feedback_thanks" if payload["fb"] == "up" else "feedback_sorry")
+        if RESET_RE.match(text):
+            self.memory.reset(peer_id)
+            return msg("reset")
+        if HELP_RE.match(text):
+            return msg("help")
+        return None
 
     def handle_message(self, message: dict[str, Any]) -> None:
         peer_id = message.get("peer_id") or message.get("from_id")
         if not peer_id:
             return
         text = (message.get("text") or "").strip()
+        client = message.get("_client_info") or {}
+        main_kb = MAIN_KEYBOARD if client.get("keyboard") else None
+        keyboard = None
         try:
-            if not text and message.get("attachments"):
+            command = self._command_reply(int(peer_id), text, parse_payload(message))
+            if command is not None:
+                reply, keyboard = command, main_kb
+            elif not text and message.get("attachments"):
                 reply = msg("non_text_message")
             else:
                 self.typing(peer_id)
@@ -202,15 +328,21 @@ class VkBot:
                 keeper = threading.Thread(target=self._keep_typing, args=(peer_id, done), daemon=True)
                 keeper.start()
                 try:
-                    reply = format_reply(self._answer_for_peer(int(peer_id), text))
+                    result = self._answer_for_peer(int(peer_id), text)
+                    reply = format_reply(result)
                 finally:
                     done.set()
                     keeper.join()  # дальше send_http использует только этот поток
+                if _GREETING_RE.match(text):
+                    keyboard = main_kb
+                elif client.get("inline_keyboard") and result.get("retrieved") and not result.get("error"):
+                    # Ответ по базе (в том числе отказ): просим оценку кнопками под сообщением.
+                    keyboard = feedback_keyboard(self._remember_answer(int(peer_id), text, reply))
         except Exception:
             log.exception("Ошибка при формировании ответа")
             reply = msg("error")
         try:
-            self.send(peer_id, reply)
+            self.send(peer_id, reply, keyboard=keyboard)
             log.info("Ответ отправлен peer_id=%s (%d симв.)", peer_id, len(reply))
         except Exception:
             log.exception("Не удалось отправить сообщение peer_id=%s", peer_id)
@@ -228,15 +360,25 @@ class VkBot:
         for upd in updates:
             if not isinstance(upd, dict) or upd.get("type") != "message_new":
                 continue
-            message = (upd.get("object") or {}).get("message") or {}
+            obj = upd.get("object") or {}
+            message = obj.get("message") or {}
             if message.get("out"):
                 continue
+            # Что умеет клиент пользователя (клавиатуры, inline-кнопки) - нужно при ответе.
+            message = {**message, "_client_info": obj.get("client_info") or {}}
             log.info("Входящее сообщение от %s: %r", message.get("from_id"), (message.get("text") or "")[:80])
             peer_id = message.get("peer_id") or message.get("from_id")
             with self._pending_lock:
                 ahead = self._pending
-                if ahead < self.max_queue:
+                mine = self._pending_by_peer.get(peer_id, 0)
+                accepted = ahead < self.max_queue and mine < self.max_per_peer
+                if accepted:
                     self._pending += 1
+                    self._pending_by_peer[peer_id] = mine + 1
+            if mine >= self.max_per_peer:
+                log.warning("От %s уже %d вопросов в очереди, новый отклонён", peer_id, mine)
+                self._notify(peer_id, msg("slow_down"))
+                continue
             if ahead >= self.max_queue:
                 log.warning("Очередь заполнена (%d), вопрос от %s отклонён", ahead, peer_id)
                 self._notify(peer_id, msg("busy"))
