@@ -49,7 +49,8 @@
    pip install -r requirements.txt
    ```
 3. Скопировать `.env.example` в `.env`, вписать токен и ID сообщества: [`docs/vk_setup.md`](docs/vk_setup.md).
-4. Запустить бота в ВК: `python -m src.vk_bot`
+4. Проверить, что всё готово (`.env`, Ollama, модели, база, настройки сообщества): `python scripts/doctor.py --answer`.
+   Запустить бота в ВК: `python -m src.vk_bot`
    или в консоли без ВК: `python -m src.console_chat`.
 5. Проверить модели на CPU: `python scripts/check_models.py --pull` (см. [`docs/experiments.md`](docs/experiments.md)).
 6. Тесты: `pip install -r requirements-dev.txt`, затем `python -m pytest -q`.
@@ -58,6 +59,8 @@
 9. Построить индекс для поиска: `python -m src.retriever --build` (бот делает это и сам при старте;
    индекс кэшируется в `data/index/` и пересчитывается при изменении базы).
    Проверить поиск по вопросу: `python -m src.retriever "где взять справку об обучении"`.
+
+Как устроен бот, запуск на сервере, ограничения и сценарий демонстрации: [`docs/08_bot_operations.md`](docs/08_bot_operations.md).
 
 ## Команда
 См. `docs/07_roles.md`.
