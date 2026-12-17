@@ -209,3 +209,20 @@ def test_flood_from_one_user_is_limited_but_others_served():
     assert texts.count(msg("slow_down")) == 2      # 4-й и 5-й вопрос от peer 1
     assert texts.count("ok") == 4                  # 3 от peer 1 + 1 от peer 2
     assert bot._pending == 0 and bot._pending_by_peer == {}
+
+
+def test_console_chat_remembers_and_resets(monkeypatch, capsys):
+    from src import console_chat
+    seen = []
+
+    def fake_dialogue(q, history):
+        seen.append((q, list(history)))
+        return {"answer": f"ответ: {q}", "sources": [], "latency_ms": 1}
+
+    monkeypatch.setattr(console_chat, "answer_dialogue", fake_dialogue)
+    inputs = iter(["Где деканат?", "а когда работает?", "сброс", "а где это?", ""])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
+    assert console_chat.main() == 0
+    assert seen[1][1][0]["content"] == "Где деканат?"
+    assert seen[2] == ("а где это?", [])
+    assert msg("reset") in capsys.readouterr().out
