@@ -34,6 +34,14 @@ def _float(name: str, default: float) -> float:
         raise ValueError(f"Переменная {name} в .env должна быть числом, сейчас: {raw!r}") from exc
 
 
+def _ids(name: str) -> frozenset[int]:
+    raw = os.getenv(name, "")
+    try:
+        return frozenset(int(x) for x in raw.replace(";", ",").split(",") if x.strip())
+    except ValueError as exc:
+        raise ValueError(f"{name} в .env: числа через запятую (VK id), сейчас: {raw!r}") from exc
+
+
 @dataclass(frozen=True)
 class Settings:
     # ВКонтакте
@@ -60,6 +68,7 @@ class Settings:
     messages_file: Path
     log_dir: Path
     max_question_chars: int
+    admin_ids: frozenset[int] = frozenset()  # VK id администраторов: им доступна команда /stats
 
 
 def load_settings() -> Settings:
@@ -81,6 +90,7 @@ def load_settings() -> Settings:
         messages_file=ROOT_DIR / (os.getenv("MESSAGES_FILE", "config/messages.yaml").strip() or "config/messages.yaml"),
         log_dir=ROOT_DIR / (os.getenv("LOG_DIR", "logs").strip() or "logs"),
         max_question_chars=_int("MAX_QUESTION_CHARS", 1000),
+        admin_ids=_ids("ADMIN_IDS"),
     )
 
 

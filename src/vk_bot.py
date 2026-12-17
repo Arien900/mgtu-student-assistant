@@ -49,6 +49,66 @@ HELP_RE = re.compile(
     r"^\s*/?(помощь|help|меню|команды|что\s+ты\s+умеешь|что\s+умеешь|как\s+пользоваться)\s*[.!?]*\s*$",
     re.IGNORECASE,
 )
+TOPICS_RE = re.compile(
+    r"^\s*/?(📚\s*)?(темы|тема|каталог|что\s+ты\s+знаешь|о\s+ч[её]м\s+(можно\s+)?(спросить|спрашивать)|"
+    r"какие\s+(есть\s+)?темы|разделы)\s*[.!?]*\s*$",
+    re.IGNORECASE,
+)
+STATS_RE = re.compile(r"^\s*/(stats|статистика)\s*$", re.IGNORECASE)
+
+# Темы базы знаний и примеры вопросов (подпись кнопки = текст вопроса, не длиннее 40 символов).
+# Все примеры проверены: ответ есть в базе (data/raw).
+TOPICS: dict[str, tuple[str, list[str]]] = {
+    "study": ("📘 Учёба", ["Как пересдать экзамен?", "Что такое индивидуальный учебный план?",
+                          "Как оформить академический отпуск?"]),
+    "schedule": ("🗓 Расписание", ["Где посмотреть расписание занятий?", "Во сколько начинается первая пара?",
+                                  "Где расписание экзаменов?"]),
+    "documents": ("📄 Справки", ["Как заказать справку об обучении?", "Как получить справку для вычета?",
+                                "Как получить диплом?"]),
+    "stipend": ("💰 Стипендии", ["Какие есть стипендии?", "Когда выплачивают стипендию?",
+                               "Кто получает социальную стипендию?"]),
+    "campus": ("🏠 Общежития", ["Как заселиться в общежитие?", "Как оплатить общежитие?",
+                              "Где схема корпусов?"]),
+    "structure": ("🏛 Структура", ["Какие институты есть в МГТУ?", "Кто ректор МГТУ?",
+                                  "Где дирекция ИЭиАС?"]),
+    "navigation": ("🧭 Аудитории", ["Как понять номер аудитории 2-305?", "Как оформить пропуск?",
+                                   "Что значит буква «к» в аудитории?"]),
+    "career": ("💼 Практика", ["Где смотреть вакансии и стажировки?", "Чем помогает Центр карьеры?",
+                              "Как проходит практика?"]),
+    "life": ("🎉 Студжизнь", ["Какие есть студенческие объединения?", "Есть ли в МГТУ психолог?",
+                             "Где поплавать в бассейне?"]),
+    "services": ("🛠 Сервисы", ["Как восстановить доступ к порталу?", "Какие есть электронные библиотеки?",
+                               "Как встать на воинский учёт?"]),
+}
+
+
+def topics_keyboard() -> str:
+    """Инлайн-меню тем (2 кнопки в ряд, 10 тем - лимит ВК на инлайн-клавиатуру)."""
+    items = [_button(title, "primary", {"topic": key}) for key, (title, _) in TOPICS.items()]
+    return json.dumps({"inline": True, "buttons": [items[i:i + 2] for i in range(0, len(items), 2)]},
+                      ensure_ascii=False)
+
+
+def topic_questions_keyboard(key: str) -> str:
+    """Примеры вопросов темы: нажатие отправляет текст кнопки боту как обычный вопрос."""
+    rows = [[_button(q)] for q in TOPICS[key][1]]
+    rows.append([_button("📚 Темы")])
+    return json.dumps({"inline": True, "buttons": rows}, ensure_ascii=False)
+
+
+def voice_transcript(message: dict[str, Any]) -> str | None:
+    """Текст голосового сообщения, если ВК уже его расшифровал (поле transcript)."""
+    for att in message.get("attachments") or []:
+        audio = att.get("audio_message") if isinstance(att, dict) else None
+        if isinstance(audio, dict) and str(audio.get("transcript") or "").strip():
+            return str(audio["transcript"]).strip()
+    return None
+
+
+def has_voice(message: dict[str, Any]) -> bool:
+    return any(isinstance(a, dict) and a.get("type") == "audio_message" for a in message.get("attachments") or [])
+
+
 # Ошибки VK API, когда клавиатура недоступна (отключены возможности ботов, старый клиент).
 KEYBOARD_ERRORS = {911, 912, 913}
 
@@ -67,25 +127,22 @@ MAIN_KEYBOARD = json.dumps(
         "buttons": [
             [_button("Как получить справку?", "primary"), _button("Какие есть стипендии?", "primary")],
             [_button("Где расписание занятий?", "primary"), _button("Где схема корпусов?", "primary")],
-            [_button("Помощь"), _button("Сбросить диалог")],
+            [_button("📚 Темы", "positive"), _button("Помощь"), _button("Сбросить диалог")],
         ],
     },
     ensure_ascii=False,
 )
 
 
-def feedback_keyboard(answer_id: str) -> str:
-    """Кнопки оценки под ответом. Оценки пишутся в logs/feedback.jsonl."""
-    return json.dumps(
-        {
-            "inline": True,
-            "buttons": [[
-                _button("👍 Помогло", "positive", {"fb": "up", "id": answer_id}),
-                _button("👎 Не помогло", "negative", {"fb": "down", "id": answer_id}),
-            ]],
-        },
-        ensure_ascii=False,
-    )
+def feedback_keyboard(answer_id: str, source_url: str | None = None) -> str:
+    """Кнопки оценки под ответом (и ссылка на источник, если она есть)."""
+    rows: list[list[dict[str, Any]]] = [[
+        _button("👍 Помогло", "positive", {"fb": "up", "id": answer_id}),
+        _button("👎 Не помогло", "negative", {"fb": "down", "id": answer_id}),
+    ]]
+    if source_url and source_url.startswith(("http://", "https://")):
+        rows.append([{"action": {"type": "open_link", "link": source_url, "label": "📄 Открыть источник"}}])
+    return json.dumps({"inline": True, "buttons": rows}, ensure_ascii=False)
 
 
 def parse_payload(message: dict[str, Any]) -> dict[str, Any]:
@@ -187,6 +244,9 @@ class VkBot:
         # последние ответы для кнопок оценки: answer_id -> (peer_id, вопрос, ответ, результат)
         self._answers: dict[str, tuple[Any, ...]] = {}
         self._answers_lock = threading.Lock()
+        self.started_at = time.monotonic()
+        self.stats = {"answers": 0, "latency_ms": 0, "refused": 0, "errors": 0, "cached": 0}
+        self._stats_lock = threading.Lock()
         self.keyboards_enabled = True  # выключается, если ВК отклонил клавиатуру
         # requests.Session не потокобезопасна, поэтому у каждого потока своя сессия:
         # poll_http — главный поток (Long Poll, getLongPollServer, ответ «очередь занята»),
@@ -313,17 +373,67 @@ class VkBot:
         except Exception:
             log.exception("Не удалось учесть оценку")
 
-    def _command_reply(self, peer_id: int, text: str, payload: dict[str, Any]) -> str | None:
-        """Ответ на служебную команду или None, если это обычный вопрос."""
+    def _command_reply(self, peer_id: int, text: str, payload: dict[str, Any],
+                       client: dict[str, Any] | None = None) -> tuple[str, str | None] | None:
+        """Ответ на служебную команду (текст, клавиатура) или None, если это обычный вопрос.
+
+        Клавиатура None означает «по умолчанию» (основное меню, если клиент его поддерживает).
+        """
+        inline = bool((client or {}).get("inline_keyboard"))
         if payload.get("fb") in ("up", "down"):
             self._save_feedback(peer_id, payload)
-            return msg("feedback_thanks" if payload["fb"] == "up" else "feedback_sorry")
+            return msg("feedback_thanks" if payload["fb"] == "up" else "feedback_sorry"), None
+        topic = payload.get("topic")
+        if topic in TOPICS:
+            title, questions = TOPICS[topic]
+            text_out = msg("topic_examples", topic=title)
+            if not inline:
+                text_out += "\n" + "\n".join(f"• {q}" for q in questions)
+            return text_out, topic_questions_keyboard(topic) if inline else None
+        if TOPICS_RE.match(text):
+            if inline:
+                return msg("topics"), topics_keyboard()
+            lines = [f"{title}: {qs[0]}" for title, qs in TOPICS.values()]
+            return msg("topics") + "\n" + "\n".join(lines), None
+        if STATS_RE.match(text) and peer_id in self.cfg.admin_ids:
+            return self.stats_text(), None
         if RESET_RE.match(text):
             self.memory.reset(peer_id)
-            return msg("reset")
+            return msg("reset"), None
         if HELP_RE.match(text):
-            return msg("help")
+            return msg("help"), None
         return None
+
+    def _count(self, result: dict[str, Any]) -> None:
+        with self._stats_lock:
+            st = self.stats
+            st["answers"] += 1
+            st["latency_ms"] += int(result.get("latency_ms") or 0)
+            st["refused"] += bool(result.get("refused"))
+            st["errors"] += bool(result.get("error"))
+            st["cached"] += bool(result.get("cached") or result.get("helpful_votes"))
+
+    def stats_text(self) -> str:
+        """Сводка для администратора (/stats): работа с момента запуска и оценки пользователей."""
+        with self._stats_lock:
+            st = dict(self.stats)
+        n = st["answers"]
+        uptime = int(time.monotonic() - self.started_at)
+        lines = [
+            f"Работаю {uptime // 3600} ч {uptime % 3600 // 60} мин, ответов: {n}",
+            f"Очередь сейчас: {self._pending}",
+        ]
+        if n:
+            lines.append(
+                f"Среднее время ответа: {st['latency_ms'] / n / 1000:.1f} с; отказов: {st['refused']}; "
+                f"сбоев: {st['errors']}; мгновенных (кэш/👍): {st['cached']}"
+            )
+        fb = feedback.get_store(self.cfg.log_dir).summary(top=3)
+        lines.append(f"Оценки за всё время: 👍 {fb['up']} / 👎 {fb['down']} по {fb['questions']} вопросам")
+        if fb["worst"]:
+            lines.append("Чаще всего не помогло:")
+            lines += [f"• {q} (👍{u} 👎{d})" for q, u, d in fb["worst"]]
+        return "\n".join(lines)
 
     def handle_message(self, message: dict[str, Any]) -> None:
         peer_id = message.get("peer_id") or message.get("from_id")
@@ -334,19 +444,27 @@ class VkBot:
         main_kb = MAIN_KEYBOARD if client.get("keyboard") else None
         keyboard = None
         try:
-            command = self._command_reply(int(peer_id), text, parse_payload(message))
+            command = self._command_reply(int(peer_id), text, parse_payload(message), client)
+            voice = None if text else voice_transcript(message)
             if command is not None:
-                reply, keyboard = command, main_kb
-            elif not text and message.get("attachments"):
+                reply, keyboard = command[0], command[1] or main_kb
+            elif not text and not voice and has_voice(message):
+                reply = msg("voice_not_recognized")
+            elif not text and not voice and message.get("attachments"):
                 reply = msg("non_text_message")
             else:
+                if voice:
+                    text = voice
                 self.typing(peer_id)
                 done = threading.Event()
                 keeper = threading.Thread(target=self._keep_typing, args=(peer_id, done), daemon=True)
                 keeper.start()
                 try:
                     result = self._answer_for_peer(int(peer_id), text)
+                    self._count(result)
                     reply = format_reply(result)
+                    if voice:
+                        reply = msg("voice_heard", text=voice) + "\n\n" + reply
                 finally:
                     done.set()
                     keeper.join()  # дальше send_http использует только этот поток
@@ -354,7 +472,8 @@ class VkBot:
                     keyboard = main_kb
                 elif client.get("inline_keyboard") and result.get("retrieved") and not result.get("error"):
                     # Ответ по базе (в том числе отказ): просим оценку кнопками под сообщением.
-                    keyboard = feedback_keyboard(self._remember_answer(int(peer_id), text, reply, result))
+                    first_url = next((s.get("url") for s in result.get("sources") or [] if s.get("url")), None)
+                    keyboard = feedback_keyboard(self._remember_answer(int(peer_id), text, reply, result), first_url)
         except Exception:
             log.exception("Ошибка при формировании ответа")
             reply = msg("error")
