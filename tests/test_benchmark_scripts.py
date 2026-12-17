@@ -217,6 +217,9 @@ def test_calc_metrics_formulas(tmp_path, capsys):
     # t1 hit на 1 месте (1), t2 на 3 месте (1/3), t3 hit на 2 месте (1) -> 3/3 и (1+1/3+1/2)/3
     assert "HitRate@5: 1.0000 (3/3)" in out
     assert f"MRR@5:     {(1 + 1 / 3 + 0.5) / 3:.4f}" in out
+    # по одному размеченному фрагменту, и каждый найден: Recall 1.0, Precision 1/5
+    assert "Recall@5:    1.0000" in out
+    assert "Precision@5: 0.2000" in out
     assert "правильные отказы (in_kb=no, refused=true): 0.5000 (1/2)" in out
     assert "ложные отказы     (in_kb=yes, refused=true): 0.3333 (1/3)" in out
     assert "correct (in_kb=yes)                  : 0.3333 (1/3)" in out
