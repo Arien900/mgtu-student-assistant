@@ -374,6 +374,7 @@ def test_answer_with_caveat_is_not_refusal(partial_answer, fake_ollama):
 @pytest.mark.parametrize("refusal", [
     "Нет точного числа преподавателей в университете в моей базе, но списки есть на сайте [1].",
     "К сожалению, в моей базе нет информации о стоимости общежития.",
+    "Нет точного адреса Центра карьеры МГТУ в моей базе. Центр единого окна: пр. Ленина, 38 [1].",
 ])
 def test_refusal_in_first_sentence_detected(refusal):
     assert llm.classify(refusal) == "no_data"
