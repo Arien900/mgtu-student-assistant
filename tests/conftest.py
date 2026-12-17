@@ -106,8 +106,10 @@ def fake_ollama(tmp_path, monkeypatch) -> FakeOllama:
 @pytest.fixture(autouse=True)
 def clear_answer_cache():
     """Кэш ответов бота общий на процесс: каждый тест начинает с пустого."""
-    from src import assistant
+    from src import assistant, feedback
 
     assistant.clear_cache()
+    feedback.reset_store()
     yield
     assistant.clear_cache()
+    feedback.reset_store()

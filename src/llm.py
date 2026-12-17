@@ -104,9 +104,20 @@ def build_messages(
     chunks: list[dict[str, Any]],
     rewritten: str | None = None,
     history: list[dict[str, str]] | None = None,
+    avoid_answer: str | None = None,
 ) -> list[dict[str, str]]:
     """Собрать сообщения модели; история помогает понять реплики, но не является источником фактов."""
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    if avoid_answer:
+        messages.append({
+            "role": "system",
+            "content": (
+                "Раньше на этот вопрос был дан ответ, который пользователи отметили как бесполезный:\n"
+                f"«{avoid_answer.strip()[:800]}»\n"
+                "Не повторяй его. Заново внимательно прочитай все фрагменты, ответь точнее и конкретнее "
+                "и сошлись на нужный фрагмент. Если во фрагментах ответа нет, честно скажи об этом."
+            ),
+        })
     if history:
         messages.append({
             "role": "system",

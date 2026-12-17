@@ -23,7 +23,8 @@ from typing import Any, Callable
 
 import requests
 
-from src.assistant import _GREETING_RE, answer, answer_dialogue, warm_up
+from src import feedback
+from src.assistant import _GREETING_RE, answer, answer_dialogue, register_feedback, warm_up
 from src.config import Settings, settings
 from src.dialogue import DialogueMemory
 from src.messages import msg
@@ -156,6 +157,9 @@ def format_reply(result: dict[str, Any]) -> str:
                 break
         if lines:
             text += "\n\n" + msg("sources_header") + "\n" + "\n".join(lines)
+    votes = result.get("helpful_votes")
+    if isinstance(votes, int) and votes > 0 and not result.get("refused"):
+        text += "\n\n" + msg("helped_before", n=votes)
     return text
 
 
@@ -167,6 +171,7 @@ class VkBot:
         session: requests.Session | None = None,
         send_session: requests.Session | None = None,
         dialogue_answer_fn: Callable[[str, list[dict[str, str]]], dict[str, Any]] | None = None,
+        feedback_fn: Callable[..., Any] | None = None,
     ):
         self.cfg = cfg
         self.answer_fn = answer_fn
@@ -174,8 +179,13 @@ class VkBot:
         # сохраняют прежнюю сигнатуру answer_fn(question).
         self.dialogue_answer_fn = dialogue_answer_fn or (answer_dialogue if answer_fn is answer else None)
         self.memory = DialogueMemory()  # история по каждому собеседнику, с TTL и лимитами
-        # последние ответы для кнопок оценки: answer_id -> (peer_id, вопрос, ответ)
-        self._answers: dict[str, tuple[int, str, str]] = {}
+        # Оценки 👍/👎: штатно учитываются при следующих ответах (assistant.register_feedback),
+        # с тестовым answer_fn только записываются в logs/feedback.jsonl каталога cfg.log_dir.
+        if feedback_fn is None:
+            feedback_fn = register_feedback if answer_fn is answer else self._record_feedback_only
+        self.feedback_fn = feedback_fn
+        # последние ответы для кнопок оценки: answer_id -> (peer_id, вопрос, ответ, результат)
+        self._answers: dict[str, tuple[Any, ...]] = {}
         self._answers_lock = threading.Lock()
         self.keyboards_enabled = True  # выключается, если ВК отклонил клавиатуру
         # requests.Session не потокобезопасна, поэтому у каждого потока своя сессия:
@@ -269,32 +279,39 @@ class VkBot:
         self.memory.add_exchange(peer_id, text, str(result.get("answer") or ""))
         return result
 
-    def _remember_answer(self, peer_id: int, question: str, reply: str) -> str:
+    def _remember_answer(self, peer_id: int, question: str, reply: str,
+                         result: dict[str, Any] | None = None) -> str:
         answer_id = uuid.uuid4().hex[:12]
         with self._answers_lock:
-            self._answers[answer_id] = (peer_id, question, reply)
+            self._answers[answer_id] = (peer_id, question, reply, result)
             while len(self._answers) > 2000:  # храним только недавние ответы
                 self._answers.pop(next(iter(self._answers)))
         return answer_id
 
+    def _record_feedback_only(self, *, peer_id: int, rating: str, question: str | None,
+                              result: dict[str, Any] | None, answer_id: str | None = None) -> None:
+        feedback.get_store(self.cfg.log_dir).record(
+            peer_id=peer_id, rating=rating, question=question,
+            answer=(result or {}).get("answer"), answer_id=answer_id,
+        )
+
     def _save_feedback(self, peer_id: int, payload: dict[str, Any]) -> None:
-        """Оценка ответа -> logs/feedback.jsonl (для разбора ошибок и статистики на защите)."""
+        """Оценка ответа -> logs/feedback.jsonl и учёт при следующих ответах (src/feedback.py)."""
         with self._answers_lock:
             known = self._answers.get(str(payload.get("id")))
-        record = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "peer_id": peer_id,
-            "rating": "up" if payload.get("fb") == "up" else "down",
-            "answer_id": payload.get("id"),
-            "question": known[1] if known else None,
-            "answer": known[2] if known else None,
-        }
+        result = None
+        if known:
+            result = dict(known[3]) if len(known) > 3 and known[3] else {"answer": known[2]}
         try:
-            self.cfg.log_dir.mkdir(parents=True, exist_ok=True)
-            with (self.cfg.log_dir / "feedback.jsonl").open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
-        except OSError:
-            log.exception("Не удалось записать оценку")
+            self.feedback_fn(
+                peer_id=peer_id,
+                rating="up" if payload.get("fb") == "up" else "down",
+                question=known[1] if known else None,
+                result=result,
+                answer_id=payload.get("id"),
+            )
+        except Exception:
+            log.exception("Не удалось учесть оценку")
 
     def _command_reply(self, peer_id: int, text: str, payload: dict[str, Any]) -> str | None:
         """Ответ на служебную команду или None, если это обычный вопрос."""
@@ -337,7 +354,7 @@ class VkBot:
                     keyboard = main_kb
                 elif client.get("inline_keyboard") and result.get("retrieved") and not result.get("error"):
                     # Ответ по базе (в том числе отказ): просим оценку кнопками под сообщением.
-                    keyboard = feedback_keyboard(self._remember_answer(int(peer_id), text, reply))
+                    keyboard = feedback_keyboard(self._remember_answer(int(peer_id), text, reply, result))
         except Exception:
             log.exception("Ошибка при формировании ответа")
             reply = msg("error")

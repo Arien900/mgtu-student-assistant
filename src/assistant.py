@@ -20,6 +20,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+from src import feedback
 from src import llm, retriever
 from src.config import settings
 from src.messages import msg
@@ -142,12 +143,15 @@ def _rag(
     *,
     history: list[dict[str, str]] | None = None,
     search_query: str | None = None,
+    avoid_answer: str | None = None,
+    extra_k: int = 0,
 ) -> dict[str, Any]:
     # --- поиск ---
     retrieval_query = search_query or q
+    top_k = settings.top_k + max(0, extra_k)
     try:
         index = retriever.get_index(settings)
-        hits = index.search(retrieval_query, settings.top_k, settings)
+        hits = index.search(retrieval_query, top_k, settings)
         clarification = _ambiguous_short_reply(q)
         if clarification:
             retrieved = [h.as_retrieved() for h in hits]
@@ -157,7 +161,7 @@ def _rag(
             # Разговорный вопрос: просим модель переписать его литературно и ищем ещё раз.
             rewritten = _rewrite(retrieval_query)
             if rewritten:
-                again = index.search(rewritten, settings.top_k, settings)
+                again = index.search(rewritten, top_k, settings)
                 if again and again[0].score > hits[0].score:
                     hits = again
     except retriever.RetrievalError as exc:
@@ -176,7 +180,9 @@ def _rag(
 
     # --- генерация ---
     try:
-        raw = llm.chat(llm.build_messages(q, context_chunks, rewritten, history=history), settings)
+        raw = llm.chat(
+            llm.build_messages(q, context_chunks, rewritten, history=history, avoid_answer=avoid_answer), settings
+        )
     except llm.LLMError as exc:
         best = context_chunks[0]
         return _result(
@@ -219,6 +225,8 @@ def _answer_internal(
     *,
     history: list[dict[str, str]] | None = None,
     search_query: str | None = None,
+    avoid_answer: str | None = None,
+    extra_k: int = 0,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     q = (question or "").strip()
@@ -232,7 +240,8 @@ def _answer_internal(
         elif _TRANSLATION_REQUEST_RE.search(q):
             result = _result(msg("unsupported_task"), refused=True, started=started)
         else:
-            result = _rag(q, started, history=history, search_query=search_query)
+            result = _rag(q, started, history=history, search_query=search_query,
+                          avoid_answer=avoid_answer, extra_k=extra_k)
     except Exception as exc:
         result = _result(msg("error"), error=f"{type(exc).__name__}: {exc}", started=started)
     _log(q, result)
@@ -255,8 +264,17 @@ _cache_lock = threading.Lock()
 
 
 def _cache_key(q: str) -> tuple[str, str, str, str]:
-    norm = " ".join(re.findall(r"[a-zа-яё0-9]+", q.lower().replace("ё", "е")))
-    return (norm, settings.kb_version, retriever.current_kb_hash(), settings.llm_model)
+    return (feedback.question_key(q), settings.kb_version, retriever.current_kb_hash(), settings.llm_model)
+
+
+def _answer_version() -> str:
+    """Версия «база + модель»: закреплённый 👍 ответ действует, только пока она не сменилась."""
+    return f"{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
+
+
+def _cache_drop(q: str) -> None:
+    with _cache_lock:
+        _cache.pop(_cache_key(q), None)
 
 
 def _cache_get(q: str) -> dict[str, Any] | None:
@@ -283,8 +301,11 @@ def clear_cache() -> None:
         _cache.clear()
 
 
+FEEDBACK_EXTRA_K = 3  # сколько фрагментов добавить, если прошлый ответ на вопрос не помог
+
+
 def answer_dialogue(question: str, history: list[dict[str, str]]) -> dict[str, Any]:
-    """Ответить с учётом предыдущих реплик, сохраняя прежний формат результата."""
+    """Ответить с учётом предыдущих реплик и оценок 👍/👎, сохраняя формат результата."""
     q = (question or "").strip()
     if not q or _GREETING_RE.match(q) or _TRANSLATION_REQUEST_RE.search(q):
         return _answer_internal(q)
@@ -295,17 +316,67 @@ def answer_dialogue(question: str, history: list[dict[str, str]]) -> dict[str, A
         except Exception:
             search_query = q
     standalone = search_query == q  # вопрос понятен без истории -> ответ можно переиспользовать
-    if standalone:
-        started = time.perf_counter()
+    if not standalone:
+        return _answer_internal(q, history=history or None, search_query=search_query)
+
+    started = time.perf_counter()
+    store = feedback.get_store(settings.log_dir)
+    stats = store.stats(q)
+    if stats and stats.disliked:
+        # Прошлый ответ не помог: не отдаём его повторно, а генерируем заново с запасом контекста.
         cached = _cache_get(q)
-        if cached is not None:
-            cached["latency_ms"] = int((time.perf_counter() - started) * 1000)
-            _log(q, {**cached, "cached": True})
-            return cached
-    result = _answer_internal(q, history=history or None, search_query=None if standalone else search_query)
-    if standalone:
+        if cached is not None and (cached.get("answer") or "") not in stats.bad_answers:
+            return _served(q, cached, started, stats)
+        avoid = stats.bad_answers[-1] if stats.bad_answers else None
+        result = _answer_internal(q, history=history or None, avoid_answer=avoid, extra_k=FEEDBACK_EXTRA_K)
+        result["feedback_retry"] = True
         _cache_put(q, result)
+        return result
+    if stats and stats.liked:
+        approved = store.approved(q, _answer_version())
+        if approved is not None:
+            return _served(q, approved, started, stats)
+    cached = _cache_get(q)
+    if cached is not None:
+        return _served(q, cached, started, stats)
+    result = _answer_internal(q, history=history or None)
+    _cache_put(q, result)
+    if stats and stats.liked:
+        result["helpful_votes"] = stats.up
     return result
+
+
+def _served(q: str, result: dict[str, Any], started: float, stats: feedback.QuestionStats | None) -> dict[str, Any]:
+    """Готовый ответ (кэш или закреплённый 👍): быстро, с отметкой в логе."""
+    result = dict(result)
+    result["latency_ms"] = int((time.perf_counter() - started) * 1000)
+    if stats and stats.liked:
+        result["helpful_votes"] = stats.up
+    _log(q, {**result, "cached": True})
+    return result
+
+
+def register_feedback(
+    *,
+    peer_id: int,
+    rating: str,
+    question: str | None,
+    result: dict[str, Any] | None,
+    answer_id: str | None = None,
+) -> None:
+    """Учесть оценку из ВК: 👎 сбрасывает ответ из кэша, 👍 закрепляет его для следующих вопросов."""
+    reply = (result or {}).get("answer")
+    stats = feedback.get_store(settings.log_dir).record(
+        peer_id=peer_id, rating=rating, question=question, answer=reply, answer_id=answer_id
+    )
+    if not question or stats is None:
+        return
+    store = feedback.get_store(settings.log_dir)
+    if stats.disliked:
+        _cache_drop(question)
+        store.revoke(question, _answer_version())
+    elif stats.liked and result and not result.get("error") and result.get("retrieved"):
+        store.approve(question, _answer_version(), result)
 
 
 def warm_up() -> None:
