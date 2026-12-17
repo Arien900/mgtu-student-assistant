@@ -1,4 +1,4 @@
-"""Проверки базы знаний v0.1: формат фрагментов по docs/03_architecture.md."""
+"""Проверки базы знаний v0.2: формат фрагментов по docs/03_architecture.md."""
 import csv
 import json
 import re
@@ -33,7 +33,7 @@ def test_fields_and_values(chunks):
         assert set(c) == FIELDS, c["chunk_id"]
         assert c["area"] in AREAS, c["chunk_id"]
         assert c["status"] == "actual", c["chunk_id"]
-        assert c["kb_version"] == "v0.1", c["chunk_id"]
+        assert c["kb_version"] == "v0.2", c["chunk_id"]
         assert c["text"].strip() and c["title"].strip(), c["chunk_id"]
         assert c["source_url"].startswith("https://"), c["chunk_id"]
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", c["accessed_date"]), c["chunk_id"]

@@ -1,7 +1,7 @@
 """Подсчёт метрик по результатам прогона benchmark/results_<версия>_<дата>.csv.
 
 Метрики и знаменатели - по docs/evaluation_method.md (§4 и §9):
-- HitRate@k и MRR@k: сценарии с in_kb=yes и непустым expected_chunk_ids.
+- HitRate@k и MRR@k (и дополнительно Recall@k, Precision@k): сценарии с in_kb=yes и непустым expected_chunk_ids.
   Считаем по retrieved_chunk_ids (это top-k поиска, по §2 методики);
 - correct: сценарии с in_kb=yes;
 - faithful: сценарии с in_kb=yes, на которые бот ответил (refused=false);
@@ -77,6 +77,8 @@ def fmt_ratio(num: int, den: int, *, empty_is_na: bool = True) -> str:
 def retrieval_metrics(rows: list[dict[str, str]], k: int, failed_ids: set[str]) -> dict[str, Any]:
     hits = 0
     rr_sum = 0.0
+    recall_sum = 0.0
+    precision_sum = 0.0
     n = 0
     skipped_failed = 0
     not_run = 0
@@ -94,12 +96,16 @@ def retrieval_metrics(rows: list[dict[str, str]], k: int, failed_ids: set[str]) 
             continue
         retrieved = split_ids(row.get("retrieved_chunk_ids"))[:k]
         n += 1
+        found = len(expected.intersection(retrieved))
+        recall_sum += found / len(expected)
+        precision_sum += found / k
         for rank, cid in enumerate(retrieved, start=1):
             if cid in expected:
                 hits += 1
                 rr_sum += 1.0 / rank
                 break
-    return {"hits": hits, "rr_sum": rr_sum, "n": n, "skipped_failed": skipped_failed, "not_run": not_run}
+    return {"hits": hits, "rr_sum": rr_sum, "n": n, "skipped_failed": skipped_failed, "not_run": not_run,
+            "recall_sum": recall_sum, "precision_sum": precision_sum}
 
 
 def label_rate(
@@ -234,6 +240,10 @@ def main(argv: list[str] | None = None) -> int:
     if n:
         print(f"  HitRate@{k}: {rm['hits'] / n:.4f} ({rm['hits']}/{n})")
         print(f"  MRR@{k}:     {rm['rr_sum'] / n:.4f} (сумма 1/rank = {rm['rr_sum']:.4f}, n={n})")
+        # Дополнительно (метрики из задания): доля размеченных фрагментов в top-k и доля
+        # размеченных среди k выданных (делим на k, даже если выдано меньше).
+        print(f"  Recall@{k}:    {rm['recall_sum'] / n:.4f} (среднее по {n} сценариям)")
+        print(f"  Precision@{k}: {rm['precision_sum'] / n:.4f} (среднее по {n} сценариям)")
     else:
         print(f"  HitRate@{k}: n/a (0/0)")
         print(f"  MRR@{k}:     n/a (0/0)")

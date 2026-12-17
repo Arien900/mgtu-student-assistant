@@ -42,6 +42,7 @@ class RetrievalError(RuntimeError):
 # Студенты пишут «скока преподов в унике», а в базе «преподаватели университета».
 # bge-m3 часть сленга понимает и сама, но явная замена делает поиск устойчивее и дешевле,
 # чем переписывать вопрос моделью. Ключ - начало слова (регистр не важен).
+# Встроенный минимум; полный словарь (сотни слов) лежит в data/slang.csv и дополняет его.
 SLANG: dict[str, str] = {
     "скока": "сколько",
     "скоко": "сколько",
@@ -88,7 +89,7 @@ SLANG: dict[str, str] = {
     "каб": "кабинет аудитория",
     "ауд": "аудитория",
     "практос": "практика",
-    "диплом": "выпускная квалификационная работа",
+    "диплом": "диплом выпускная квалификационная работа",
     "вкр": "выпускная квалификационная работа",
     "курсач": "курсовая работа",
     "курсов": "курсовая работа",
@@ -97,6 +98,35 @@ SLANG: dict[str, str] = {
     "отчисл": "отчисление",
     "академ": "академический отпуск",
 }
+SLANG_FILE = Path(__file__).resolve().parents[1] / "data" / "slang.csv"
+SLANG_EXACT: dict[str, str] = {}
+SLANG_PHRASES: dict[str, str] = {}
+
+
+def _load_slang_file(path: Path = SLANG_FILE) -> int:
+    """Подгрузить data/slang.csv: key,normal,match(prefix|exact),category. Возвращает число записей."""
+    import csv
+
+    if not path.exists():
+        return 0
+    n = 0
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        for row in csv.DictReader(f):
+            key = (row.get("key") or "").strip().lower()
+            norm = (row.get("normal") or "").strip()
+            if not key or not norm:
+                continue
+            if " " in key:
+                SLANG_PHRASES[key] = norm
+            elif (row.get("match") or "prefix").strip() == "exact":
+                SLANG_EXACT[key] = norm
+            else:
+                SLANG.setdefault(key, norm)
+            n += 1
+    return n
+
+
+SLANG_FILE_ENTRIES = _load_slang_file()
 _SLANG_PREFIXES = sorted(SLANG, key=len, reverse=True)
 # Однословные запросы слишком неоднозначны для обычного embedding-поиска.
 # Добавляем тематические термины для retrieval, но сам ответ не генерируем:
@@ -107,7 +137,7 @@ SHORT_QUERY_EXPANSIONS = {
 }
 _WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9-]+")
 # Слова, которые нельзя трактовать как сленг, хотя они начинаются похоже.
-_SLANG_STOP = {"парк", "парковка", "парадный", "прав", "праве", "права", "правила", "правило", "долго", "долгий"}
+_SLANG_STOP = {"академия", "академии", "академию", "академией", "парк", "парковка", "парадный", "прав", "праве", "права", "правила", "правило", "долго", "долгий"}
 
 
 # Падежные окончания: короткий ключ («пар», «уник») совпадает только с ними, иначе «пар»
@@ -138,12 +168,21 @@ def normalize_query(text: str) -> str:
         low = word.lower()
         if low in _SLANG_STOP:
             continue
+        exact = SLANG_EXACT.get(low)
+        if exact is not None:
+            if exact.lower() != low:
+                out.append(exact)
+            continue
         for prefix in _SLANG_PREFIXES:
             if _slang_match(low, prefix):
                 norm = SLANG[prefix]
                 if norm.lower() != low:
                     out.append(norm)
                 break
+    low_text = " ".join(w.lower() for w in words)
+    for phrase, norm in SLANG_PHRASES.items():
+        if f" {phrase} " in f" {low_text} " and norm.lower() not in low_text:
+            out.append(norm)
     normalized = " ".join(out)
     if len(words) == 1:
         expansion = SHORT_QUERY_EXPANSIONS.get(words[0].lower())
@@ -277,7 +316,21 @@ class Index:
         qvec = embed([normalize_query(query)], cfg)[0]
         scored = [(max(0.0, min(1.0, _dot(qvec, v))), i) for i, v in enumerate(self.vectors)]
         scored.sort(key=lambda t: (-t[0], t[1]))
-        return [Hit(self.chunks[i], s, rank) for rank, (s, i) in enumerate(scored[: max(top_k, 0)], 1)]
+        # Разнообразие выдачи: не больше max_per_doc фрагментов одного документа, иначе длинная
+        # однотипная карточка (например, список контактов служб) вытесняет остальные источники.
+        # Порядок по score сохраняется; при max_per_doc <= 0 ограничение выключено.
+        limit = getattr(cfg, "max_chunks_per_doc", 0) or 0
+        picked: list[tuple[float, int]] = []
+        per_doc: dict[str, int] = {}
+        for s, i in scored:
+            if len(picked) >= max(top_k, 0):
+                break
+            doc = str(self.chunks[i].get("doc_id") or self.chunks[i].get("chunk_id"))
+            if limit > 0 and per_doc.get(doc, 0) >= limit:
+                continue
+            per_doc[doc] = per_doc.get(doc, 0) + 1
+            picked.append((s, i))
+        return [Hit(self.chunks[i], s, rank) for rank, (s, i) in enumerate(picked, 1)]
 
 
 _index: Index | None = None
@@ -291,6 +344,11 @@ def get_index(cfg: Settings = settings) -> Index:
         if _index is None or _index.source_hash != _file_hash(CHUNKS_FILE):
             _index = Index.build(cfg, CHUNKS_FILE, INDEX_DIR)
         return _index
+
+
+def current_kb_hash() -> str:
+    """Хэш текущего файла базы: меняется при любой правке chunks.jsonl (ключ кэша ответов)."""
+    return _file_hash(CHUNKS_FILE)
 
 
 def _file_hash(path: Path) -> str:

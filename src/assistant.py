@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any
 
+from src import feedback
 from src import llm, retriever
 from src.config import settings
 from src.messages import msg
@@ -141,12 +143,15 @@ def _rag(
     *,
     history: list[dict[str, str]] | None = None,
     search_query: str | None = None,
+    avoid_answer: str | None = None,
+    extra_k: int = 0,
 ) -> dict[str, Any]:
     # --- поиск ---
     retrieval_query = search_query or q
+    top_k = settings.top_k + max(0, extra_k)
     try:
         index = retriever.get_index(settings)
-        hits = index.search(retrieval_query, settings.top_k, settings)
+        hits = index.search(retrieval_query, top_k, settings)
         clarification = _ambiguous_short_reply(q)
         if clarification:
             retrieved = [h.as_retrieved() for h in hits]
@@ -156,7 +161,7 @@ def _rag(
             # Разговорный вопрос: просим модель переписать его литературно и ищем ещё раз.
             rewritten = _rewrite(retrieval_query)
             if rewritten:
-                again = index.search(rewritten, settings.top_k, settings)
+                again = index.search(rewritten, top_k, settings)
                 if again and again[0].score > hits[0].score:
                     hits = again
     except retriever.RetrievalError as exc:
@@ -175,7 +180,14 @@ def _rag(
 
     # --- генерация ---
     try:
-        raw = llm.chat(llm.build_messages(q, context_chunks, rewritten, history=history), settings)
+        messages = llm.build_messages(q, context_chunks, rewritten, history=history, avoid_answer=avoid_answer)
+        raw = llm.chat(messages, settings)
+        if _garbled(raw):
+            # Qwen изредка смешивает алфавиты внутри слова («специaleducationalного»): одна повторная попытка
+            # с нулевой температурой; если не помогло, оставляем ответ как есть.
+            retry = llm.chat(messages, settings, temperature=0.0)
+            if not _garbled(retry):
+                raw = retry
     except llm.LLMError as exc:
         best = context_chunks[0]
         return _result(
@@ -213,11 +225,21 @@ def _rag(
     return _result(text, sources=sources, retrieved=retrieved, context_chunk_ids=context_ids, started=started)
 
 
+_MIXED_SCRIPT_RE = re.compile(r"[а-яё][a-z]{2,}|[a-z]{2,}[а-яё]", re.IGNORECASE)
+
+
+def _garbled(text: str) -> bool:
+    """Слово, где кириллица и латиница перемешаны (кроме ссылок): признак сбоя генерации."""
+    return any(_MIXED_SCRIPT_RE.search(w) for w in text.split() if "://" not in w and "." not in w.strip(".,;:!?»)"))
+
+
 def _answer_internal(
     question: str,
     *,
     history: list[dict[str, str]] | None = None,
     search_query: str | None = None,
+    avoid_answer: str | None = None,
+    extra_k: int = 0,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     q = (question or "").strip()
@@ -231,7 +253,8 @@ def _answer_internal(
         elif _TRANSLATION_REQUEST_RE.search(q):
             result = _result(msg("unsupported_task"), refused=True, started=started)
         else:
-            result = _rag(q, started, history=history, search_query=search_query)
+            result = _rag(q, started, history=history, search_query=search_query,
+                          avoid_answer=avoid_answer, extra_k=extra_k)
     except Exception as exc:
         result = _result(msg("error"), error=f"{type(exc).__name__}: {exc}", started=started)
     _log(q, result)
@@ -243,16 +266,130 @@ def answer(question: str) -> dict[str, Any]:
     return _answer_internal(question)
 
 
+# Кэш ответов на самостоятельные вопросы (кнопки частых вопросов, повторы): ответ за доли секунды
+# вместо 10-30 с генерации на CPU. Только для бота: answer() (benchmark) кэш не использует,
+# иначе исказились бы latency_ms. Ключ включает версию базы и модель, поэтому смена базы
+# или модели сбрасывает кэш сама. Ошибки и ответы-фолбэки не кэшируются.
+CACHE_TTL_S = 60 * 60
+CACHE_MAX = 500
+_cache: dict[tuple[str, str, str, str], tuple[float, dict[str, Any]]] = {}
+_cache_lock = threading.Lock()
+
+
+def _cache_key(q: str) -> tuple[str, str, str, str]:
+    return (feedback.question_key(q), settings.kb_version, retriever.current_kb_hash(), settings.llm_model)
+
+
+def _answer_version() -> str:
+    """Версия «база + модель»: закреплённый 👍 ответ действует, только пока она не сменилась."""
+    return f"{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
+
+
+def _cache_drop(q: str) -> None:
+    with _cache_lock:
+        _cache.pop(_cache_key(q), None)
+
+
+def _cache_get(q: str) -> dict[str, Any] | None:
+    key = _cache_key(q)
+    with _cache_lock:
+        item = _cache.get(key)
+        if item and time.monotonic() - item[0] < CACHE_TTL_S:
+            return dict(item[1])
+        _cache.pop(key, None)
+    return None
+
+
+def _cache_put(q: str, result: dict[str, Any]) -> None:
+    if result.get("error") or not result.get("retrieved"):
+        return
+    with _cache_lock:
+        _cache[_cache_key(q)] = (time.monotonic(), dict(result))
+        while len(_cache) > CACHE_MAX:
+            _cache.pop(next(iter(_cache)))
+
+
+def clear_cache() -> None:
+    with _cache_lock:
+        _cache.clear()
+
+
+FEEDBACK_EXTRA_K = 3  # сколько фрагментов добавить, если прошлый ответ на вопрос не помог
+
+
 def answer_dialogue(question: str, history: list[dict[str, str]]) -> dict[str, Any]:
-    """Ответить с учётом предыдущих реплик, сохраняя прежний формат результата."""
+    """Ответить с учётом предыдущих реплик и оценок 👍/👎, сохраняя формат результата."""
     q = (question or "").strip()
-    if not q or not history or _GREETING_RE.match(q) or _TRANSLATION_REQUEST_RE.search(q):
+    if not q or _GREETING_RE.match(q) or _TRANSLATION_REQUEST_RE.search(q):
         return _answer_internal(q)
-    try:
-        search_query = llm.resolve_followup(q, history, settings)
-    except Exception:
-        search_query = q
-    return _answer_internal(q, history=history, search_query=search_query)
+    search_query = q
+    if history:
+        try:
+            search_query = llm.resolve_followup(q, history, settings)
+        except Exception:
+            search_query = q
+    standalone = search_query == q  # вопрос понятен без истории -> ответ можно переиспользовать
+    if not standalone:
+        return _answer_internal(q, history=history or None, search_query=search_query)
+
+    started = time.perf_counter()
+    store = feedback.get_store(settings.log_dir)
+    stats = store.stats(q)
+    if stats and stats.disliked:
+        # Прошлый ответ не помог: не отдаём его повторно, а генерируем заново с запасом контекста.
+        cached = _cache_get(q)
+        if cached is not None and (cached.get("answer") or "") not in stats.bad_answers:
+            return _served(q, cached, started, stats)
+        avoid = stats.bad_answers[-1] if stats.bad_answers else None
+        result = _answer_internal(q, history=history or None, avoid_answer=avoid, extra_k=FEEDBACK_EXTRA_K)
+        result["feedback_retry"] = True
+        _cache_put(q, result)
+        return result
+    if stats and stats.liked:
+        approved = store.approved(q, _answer_version())
+        if approved is not None:
+            return _served(q, approved, started, stats)
+    cached = _cache_get(q)
+    if cached is not None:
+        return _served(q, cached, started, stats)
+    result = _answer_internal(q, history=history or None)
+    _cache_put(q, result)
+    if stats and stats.liked:
+        result["helpful_votes"] = stats.up
+    return result
+
+
+def _served(q: str, result: dict[str, Any], started: float, stats: feedback.QuestionStats | None) -> dict[str, Any]:
+    """Готовый ответ (кэш или закреплённый 👍): быстро, с отметкой в логе."""
+    result = dict(result)
+    result["latency_ms"] = int((time.perf_counter() - started) * 1000)
+    if stats and stats.liked:
+        result["helpful_votes"] = stats.up
+    _log(q, {**result, "cached": True})
+    return result
+
+
+def register_feedback(
+    *,
+    peer_id: int,
+    rating: str,
+    question: str | None,
+    result: dict[str, Any] | None,
+    answer_id: str | None = None,
+) -> None:
+    """Учесть оценку из ВК: 👎 сбрасывает ответ из кэша, 👍 закрепляет его для следующих вопросов."""
+    reply = (result or {}).get("answer")
+    stats = feedback.get_store(settings.log_dir).record(
+        peer_id=peer_id, rating=rating, question=question, answer=reply, answer_id=answer_id
+    )
+    if not question or stats is None:
+        return
+    store = feedback.get_store(settings.log_dir)
+    if stats.disliked:
+        _cache_drop(question)
+        store.revoke(question, _answer_version())
+    elif stats.liked and result and not result.get("error") and result.get("retrieved"):
+        store.approve(question, _answer_version(), result)
 
 
 def warm_up() -> None:

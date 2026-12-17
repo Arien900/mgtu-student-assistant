@@ -57,3 +57,9 @@ python scripts/calc_metrics.py benchmark/results_v0.1_YYYY-MM-DD.csv
 ```
 
 Unit-тесты benchmark не запускают Ollama: тестовая функция ответа внедряется явно. Сам скрипт прогона по умолчанию использует реальный RAG через `src.assistant.answer()`.
+
+## Стресс-набор (~2000 вопросов)
+
+Для массовой проверки устойчивости (сленг, опечатки, без знаков препинания, лишний контекст) есть отдельный набор
+`benchmark/stress/stress_set.csv` и скрипт `scripts/run_stress.py`. Он не заменяет этот benchmark: эталонов ответов
+там нет, только ожидаемые фрагменты и отказы. Подробности и команды запуска — в [`stress/README.md`](stress/README.md).

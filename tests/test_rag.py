@@ -355,3 +355,85 @@ def test_explicit_natural_language_no_data_sets_refused(natural_answer, fake_oll
 def test_natural_no_data_classifier_does_not_match_unrelated_negation():
     assert llm.classify("Сведений о цене нет, но расписание доступно [1].") is None
     assert llm.classify("Справку можно получить в личном кабинете [1].") is None
+
+
+@pytest.mark.parametrize("partial_answer", [
+    "Академическая стипендия составляет 3078 руб. [1] Информации о сроках выплаты в базе нет.",
+    "Справку можно заказать в Центре единого окна [1]. Срок изготовления не указан, уточните при подаче.",
+    "Пересдача проводится по графику кафедры [1]. Точной даты нет, её назначает преподаватель.",
+    "Даты пересдач назначает кафедра, отдельного графика нет [1].",
+])
+def test_answer_with_caveat_is_not_refusal(partial_answer, fake_ollama):
+    # Факты с источником + оговорка о недостающих деталях - это ответ, а не отказ.
+    fake_ollama.reply = partial_answer
+    res = answer("Как получить справку?")
+    assert res["refused"] is False
+    assert res["sources"]
+
+
+@pytest.mark.parametrize("refusal", [
+    "Нет точного числа преподавателей в университете в моей базе, но списки есть на сайте [1].",
+    "К сожалению, в моей базе нет информации о стоимости общежития.",
+    "Нет точного адреса Центра карьеры МГТУ в моей базе. Центр единого окна: пр. Ленина, 38 [1].",
+])
+def test_refusal_in_first_sentence_detected(refusal):
+    assert llm.classify(refusal) == "no_data"
+
+
+# ---------- словарь сленга data/slang.csv ----------
+
+def test_slang_file_is_large_and_well_formed():
+    import csv
+
+    with retriever.SLANG_FILE.open(encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    keys = [r["key"] for r in rows]
+    assert len(rows) >= 400
+    assert len(keys) == len(set(keys)), "ключи словаря не должны повторяться"
+    assert all(r["match"] in {"prefix", "exact"} and r["normal"] and r["category"] for r in rows)
+    assert retriever.SLANG_FILE_ENTRIES == len(rows)
+
+
+@pytest.mark.parametrize("query,expected", [
+    ("скока стипухи платят первакам", ["стипендия", "первокурсник", "выплата"]),
+    ("где деки игдит", ["деканат", "Институт горного дела и транспорта"]),
+    ("завалил матан чо делать", ["академическая задолженность", "математический анализ", "что"]),
+    ("как перевестись на бюджет с платки", ["перевод", "платное обучение"]),
+    ("где взять справку для военкомата", ["военный учёт"]),
+    ("есть ли вайфай в общаге", ["wi-fi", "общежитие"]),
+    ("потерял студак", ["студенческий билет"]),
+])
+def test_slang_file_expands_student_words(query, expected):
+    norm = retriever.normalize_query(query)
+    assert all(word in norm for word in expected), norm
+
+
+@pytest.mark.parametrize("query", ["Российская академия наук", "забыл пароль от почты на сайте"])
+def test_slang_file_keeps_plain_words(query):
+    norm = retriever.normalize_query(query).lower()
+    assert "академический отпуск" not in norm
+    assert "пароль доступ" not in norm
+
+
+def test_search_limits_chunks_per_document(fake_ollama, isolated_settings):
+    import dataclasses
+
+    idx = retriever.get_index(isolated_settings)
+    one = dataclasses.replace(isolated_settings, max_chunks_per_doc=1)
+    hits = idx.search("справка о доходах и справка об обучении", 3, one)
+    docs = [h.chunk["doc_id"] for h in hits]
+    assert docs.count("docs-t") == 1 and len(hits) == 3
+    assert [h.rank for h in hits] == [1, 2, 3]
+    assert all(a.score >= b.score for a, b in zip(hits, hits[1:]))
+    unlimited = idx.search("справка о доходах и справка об обучении", 3,
+                           dataclasses.replace(isolated_settings, max_chunks_per_doc=0))
+    assert [h.chunk["doc_id"] for h in unlimited].count("docs-t") == 2
+
+
+def test_garbled_mixed_script_answer_is_regenerated(fake_ollama):
+    replies = iter(["Для специaleducationalного обучения пары с 8:30 [1].", "Справку заказывают в личном кабинете [1]."])
+    fake_ollama.reply = lambda messages: next(replies)
+    res = answer("Как получить справку об обучении?")
+    assert "специ" not in res["answer"] and "личном кабинете" in res["answer"]
+    from src import assistant
+    assert not assistant._garbled("Портал newlms.magtu.ru и сайт https://magtu.ru/x, ЭБС Znanium")

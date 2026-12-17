@@ -24,3 +24,6 @@ chroma/
 # Логи бота (могут содержать вопросы пользователей)
 logs/
 .pytest_cache/
+
+# Незавершённые стресс-прогоны (прогресс для --resume)
+benchmark/stress/*.partial.jsonl
