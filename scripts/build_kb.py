@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ROOT / "data/sources.csv"
 OUTPUT = ROOT / "data/processed/chunks.jsonl"
-KB_VERSION = "v0.1"
+KB_VERSION = "v0.2"
 
 
 def build_chunks():

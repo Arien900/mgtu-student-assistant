@@ -69,7 +69,7 @@ def load_settings() -> Settings:
         top_k=_int("TOP_K", 5),
         relevance_threshold=_float("RELEVANCE_THRESHOLD", 0.48),
         query_rewrite_below=_float("QUERY_REWRITE_BELOW", 0.55),
-        kb_version=os.getenv("KB_VERSION", "v0.1").strip() or "v0.1",
+        kb_version=os.getenv("KB_VERSION", "v0.2").strip() or "v0.2",
         ollama_url=(os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").strip() or "http://127.0.0.1:11434").rstrip("/"),
         embedding_model=os.getenv("EMBEDDING_MODEL", "bge-m3").strip() or "bge-m3",
         llm_model=os.getenv("LLM_MODEL", "qwen2.5:7b").strip() or "qwen2.5:7b",
