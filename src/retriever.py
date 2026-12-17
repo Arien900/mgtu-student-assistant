@@ -316,7 +316,21 @@ class Index:
         qvec = embed([normalize_query(query)], cfg)[0]
         scored = [(max(0.0, min(1.0, _dot(qvec, v))), i) for i, v in enumerate(self.vectors)]
         scored.sort(key=lambda t: (-t[0], t[1]))
-        return [Hit(self.chunks[i], s, rank) for rank, (s, i) in enumerate(scored[: max(top_k, 0)], 1)]
+        # Разнообразие выдачи: не больше max_per_doc фрагментов одного документа, иначе длинная
+        # однотипная карточка (например, список контактов служб) вытесняет остальные источники.
+        # Порядок по score сохраняется; при max_per_doc <= 0 ограничение выключено.
+        limit = getattr(cfg, "max_chunks_per_doc", 0) or 0
+        picked: list[tuple[float, int]] = []
+        per_doc: dict[str, int] = {}
+        for s, i in scored:
+            if len(picked) >= max(top_k, 0):
+                break
+            doc = str(self.chunks[i].get("doc_id") or self.chunks[i].get("chunk_id"))
+            if limit > 0 and per_doc.get(doc, 0) >= limit:
+                continue
+            per_doc[doc] = per_doc.get(doc, 0) + 1
+            picked.append((s, i))
+        return [Hit(self.chunks[i], s, rank) for rank, (s, i) in enumerate(picked, 1)]
 
 
 _index: Index | None = None

@@ -412,3 +412,18 @@ def test_slang_file_keeps_plain_words(query):
     norm = retriever.normalize_query(query).lower()
     assert "академический отпуск" not in norm
     assert "пароль доступ" not in norm
+
+
+def test_search_limits_chunks_per_document(fake_ollama, isolated_settings):
+    import dataclasses
+
+    idx = retriever.get_index(isolated_settings)
+    one = dataclasses.replace(isolated_settings, max_chunks_per_doc=1)
+    hits = idx.search("справка о доходах и справка об обучении", 3, one)
+    docs = [h.chunk["doc_id"] for h in hits]
+    assert docs.count("docs-t") == 1 and len(hits) == 3
+    assert [h.rank for h in hits] == [1, 2, 3]
+    assert all(a.score >= b.score for a, b in zip(hits, hits[1:]))
+    unlimited = idx.search("справка о доходах и справка об обучении", 3,
+                           dataclasses.replace(isolated_settings, max_chunks_per_doc=0))
+    assert [h.chunk["doc_id"] for h in unlimited].count("docs-t") == 2

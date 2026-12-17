@@ -43,6 +43,7 @@ class Settings:
 
     # RAG
     top_k: int
+    max_chunks_per_doc: int
     relevance_threshold: float
     query_rewrite_below: float  # ниже этого score вопрос переписывается моделью и ищется ещё раз
     kb_version: str
@@ -67,6 +68,7 @@ def load_settings() -> Settings:
         vk_group_id=_int("VK_GROUP_ID", 0),
         vk_api_version=os.getenv("VK_API_VERSION", "5.199").strip() or "5.199",
         top_k=_int("TOP_K", 5),
+        max_chunks_per_doc=_int("MAX_CHUNKS_PER_DOC", 2),
         relevance_threshold=_float("RELEVANCE_THRESHOLD", 0.48),
         query_rewrite_below=_float("QUERY_REWRITE_BELOW", 0.55),
         kb_version=os.getenv("KB_VERSION", "v0.2").strip() or "v0.2",
