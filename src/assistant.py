@@ -180,9 +180,14 @@ def _rag(
 
     # --- генерация ---
     try:
-        raw = llm.chat(
-            llm.build_messages(q, context_chunks, rewritten, history=history, avoid_answer=avoid_answer), settings
-        )
+        messages = llm.build_messages(q, context_chunks, rewritten, history=history, avoid_answer=avoid_answer)
+        raw = llm.chat(messages, settings)
+        if _garbled(raw):
+            # Qwen изредка смешивает алфавиты внутри слова («специaleducationalного»): одна повторная попытка
+            # с нулевой температурой; если не помогло, оставляем ответ как есть.
+            retry = llm.chat(messages, settings, temperature=0.0)
+            if not _garbled(retry):
+                raw = retry
     except llm.LLMError as exc:
         best = context_chunks[0]
         return _result(
@@ -218,6 +223,14 @@ def _rag(
         best = context_chunks[cited[0] - 1]
         text, sources = f"{msg('found_in_kb')}\n\n{best['text'].strip()}", [_source(best)]
     return _result(text, sources=sources, retrieved=retrieved, context_chunk_ids=context_ids, started=started)
+
+
+_MIXED_SCRIPT_RE = re.compile(r"[а-яё][a-z]{2,}|[a-z]{2,}[а-яё]", re.IGNORECASE)
+
+
+def _garbled(text: str) -> bool:
+    """Слово, где кириллица и латиница перемешаны (кроме ссылок): признак сбоя генерации."""
+    return any(_MIXED_SCRIPT_RE.search(w) for w in text.split() if "://" not in w and "." not in w.strip(".,;:!?»)"))
 
 
 def _answer_internal(

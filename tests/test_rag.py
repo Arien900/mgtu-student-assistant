@@ -428,3 +428,12 @@ def test_search_limits_chunks_per_document(fake_ollama, isolated_settings):
     unlimited = idx.search("справка о доходах и справка об обучении", 3,
                            dataclasses.replace(isolated_settings, max_chunks_per_doc=0))
     assert [h.chunk["doc_id"] for h in unlimited].count("docs-t") == 2
+
+
+def test_garbled_mixed_script_answer_is_regenerated(fake_ollama):
+    replies = iter(["Для специaleducationalного обучения пары с 8:30 [1].", "Справку заказывают в личном кабинете [1]."])
+    fake_ollama.reply = lambda messages: next(replies)
+    res = answer("Как получить справку об обучении?")
+    assert "специ" not in res["answer"] and "личном кабинете" in res["answer"]
+    from src import assistant
+    assert not assistant._garbled("Портал newlms.magtu.ru и сайт https://magtu.ru/x, ЭБС Znanium")
