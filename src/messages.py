@@ -43,7 +43,9 @@ _FALLBACK = {
 def _load(path: Path) -> dict[str, str]:
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError):
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return dict(_FALLBACK)
+    if not isinstance(data, dict):
         return dict(_FALLBACK)
     merged = dict(_FALLBACK)
     merged.update({k: str(v).strip() for k, v in data.items() if v is not None})

@@ -2,7 +2,7 @@
 
 Индекс строится по data/processed/chunks.jsonl и кэшируется в data/index/ (каталог в .gitignore).
 Имя файла кэша содержит модель эмбеддингов и SHA-256 файла базы, поэтому при любой правке базы
-индекс пересчитывается сам. 53 фрагмента считаются за несколько секунд.
+индекс пересчитывается сам.
 
 **Единицы score.** Косинусная близость нормированных векторов запроса и фрагмента,
 обрезанная снизу нулём: диапазон 0..1, чем больше, тем ближе по смыслу. В этих же единицах
@@ -222,11 +222,17 @@ def embed(texts: list[str], cfg: Settings = settings, timeout: float = 120) -> l
 
 
 def _normalize(v: list[float]) -> list[float]:
-    norm = math.sqrt(sum(x * x for x in v)) or 1.0
+    if not isinstance(v, list) or not v or not all(isinstance(x, (int, float)) and math.isfinite(x) for x in v):
+        raise RetrievalError("Модель вернула некорректный вектор")
+    norm = math.sqrt(sum(x * x for x in v))
+    if not norm or not math.isfinite(norm):
+        raise RetrievalError("Нулевая или некорректная норма вектора")
     return [x / norm for x in v]
 
 
 def _dot(a: list[float], b: list[float]) -> float:
+    if len(a) != len(b):
+        raise RetrievalError("Размерности векторов не совпадают. Перестройте поисковый индекс.")
     return sum(x * y for x, y in zip(a, b))
 
 
@@ -280,6 +286,8 @@ class Index:
         """Загрузить индекс из кэша или посчитать эмбеддинги заново."""
         raw = path.read_bytes() if path.is_file() else b""
         chunks = load_chunks(path)
+        if any(c.get("kb_version") and c["kb_version"] != cfg.kb_version for c in chunks):
+            raise RetrievalError("KB_VERSION в .env не соответствует базе знаний")
         source_hash = hashlib.sha256(raw).hexdigest()
         safe_model = re.sub(r"[^A-Za-z0-9._-]", "_", cfg.embedding_model)
         cache = cache_dir / f"{safe_model}_{source_hash[:16]}.json"
@@ -287,9 +295,12 @@ class Index:
             try:
                 data = json.loads(cache.read_text(encoding="utf-8"))
                 vectors = data["vectors"]
-                if data.get("source_sha256") == source_hash and len(vectors) == len(chunks):
-                    return cls(chunks, vectors, source_hash)
-            except (OSError, ValueError, KeyError):
+                if (data.get("source_sha256") == source_hash and len(vectors) == len(chunks)
+                        and data.get("embedding_model") == cfg.embedding_model
+                        and data.get("chunk_ids") == [c["chunk_id"] for c in chunks]
+                        and all(len(v) == len(vectors[0]) for v in vectors)):
+                    return cls(chunks, [_normalize(v) for v in vectors], source_hash)
+            except (OSError, TypeError, ValueError, KeyError, RetrievalError):
                 pass  # битый кэш просто пересчитываем
         vectors = embed([passage_text(c) for c in chunks], cfg)
         try:

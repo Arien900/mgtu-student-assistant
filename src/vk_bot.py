@@ -349,8 +349,7 @@ class VkBot:
         if self.dialogue_answer_fn is None:
             return self.answer_fn(text)
         history = self.memory.get(peer_id)
-        result = self.dialogue_answer_fn(text, history)
-        return result
+        return self.dialogue_answer_fn(text, history)
 
     def _remember_answer(self, peer_id: int, question: str, reply: str,
                          result: dict[str, Any] | None = None) -> str:
@@ -394,13 +393,13 @@ class VkBot:
 
         Клавиатура None означает «по умолчанию» (основное меню, если клиент его поддерживает).
         """
-        inline = bool((client or {}).get("inline_keyboard"))
+        inline = self.keyboards_enabled and bool((client or {}).get("inline_keyboard"))
         if payload.get("fb") in ("up", "down"):
             if not self._save_feedback(peer_id, payload):
                 return "Не удалось учесть оценку. Задайте вопрос ещё раз.", None
             return msg("feedback_thanks" if payload["fb"] == "up" else "feedback_sorry"), None
         topic = payload.get("topic")
-        if topic in TOPICS:
+        if isinstance(topic, str) and topic in TOPICS:
             title, questions = TOPICS[topic]
             text_out = msg("topic_examples", topic=title)
             if not inline:
@@ -522,8 +521,10 @@ class VkBot:
             if not isinstance(upd, dict) or upd.get("type") != "message_new":
                 continue
             obj = upd.get("object") or {}
+            if not isinstance(obj, dict):
+                continue
             message = obj.get("message") or {}
-            if message.get("out"):
+            if not isinstance(message, dict) or message.get("out"):
                 continue
             # Что умеет клиент пользователя (клавиатуры, inline-кнопки) - нужно при ответе.
             message = {**message, "_client_info": obj.get("client_info") or {}}
@@ -570,16 +571,18 @@ class VkBot:
             self.process_updates(data.get("updates") or [])
 
     def run(self, should_stop: Callable[[], bool] = lambda: False) -> None:
-        self.refresh_server()
-        log.info("Бот запущен (сообщество %s). Остановка: Ctrl+C", self.cfg.vk_group_id)
         backoff = 1
         while not should_stop():
             try:
+                if self.server is None:
+                    self.refresh_server()
+                    log.info("Бот запущен (сообщество %s). Остановка: Ctrl+C", self.cfg.vk_group_id)
                 self.poll_once()
                 backoff = 1
                 continue
             except requests.RequestException as exc:
-                log.warning("Сеть недоступна (%s). Повтор через %d с", exc, backoff)
+                # URL Long Poll содержит временный ключ.
+                log.warning("Сеть недоступна (%s). Повтор через %d с", type(exc).__name__, backoff)
             except (ValueError, KeyError, TypeError) as exc:
                 log.warning("Некорректный ответ сервера ВК (%s: %s). Повтор через %d с",
                             type(exc).__name__, exc, backoff)
@@ -590,7 +593,8 @@ class VkBot:
             self.sleep(backoff)
             backoff = min(backoff * 2, 60)
             try:
-                self.refresh_server(keep_ts=True)
+                if self.server is not None:
+                    self.refresh_server(keep_ts=True)
             except VkApiError as exc:
                 if exc.code not in RETRYABLE_VK_ERRORS:
                     raise

@@ -24,6 +24,7 @@ from src import feedback
 from src import llm, retriever
 from src.config import settings
 from src.messages import msg
+from src.grounding import live_data_limit, valid_references
 
 _GREETING_RE = re.compile(
     r"^\s*(начать|старт|start|привет\w*|здравствуй\w*|добрый\s+(день|вечер)|доброе\s+утро|hi|hello)[\s!.)]*$",
@@ -170,6 +171,11 @@ def _rag(
 
     # --- порог: отказ без генерации ответа ---
     context = [h for h in hits if h.score >= settings.relevance_threshold]
+    limit = live_data_limit(q, [h.chunk for h in context])
+    if not limit and search_query and search_query != q:
+        limit = live_data_limit(search_query, [h.chunk for h in context])
+    if limit:
+        return _result(limit, refused=True, retrieved=retrieved, started=started)
     if not context:
         # Отказ без генерации ответа. Короткая проверка темы (несколько токенов) решает, какую реплику
         # показать: «нет данных» или «я про учёбу в МГТУ». Для метрик оба случая - refused=true.
@@ -207,7 +213,7 @@ def _rag(
         # связанные сведения («где посмотреть»), показываем их вместе со ссылкой прямо в тексте.
         text = msg("no_data")
         hint = llm.strip_citations(rest)
-        if hint:
+        if hint and valid_references(rest, context_chunks):
             text = hint
             links = [_source(context_chunks[n - 1]) for n in llm.cited_numbers(rest, len(context_chunks))]
             if links:
@@ -218,7 +224,9 @@ def _rag(
     cited = llm.cited_numbers(raw, len(context_chunks))
     sources = [_source(context_chunks[n - 1]) for n in cited]
     text = llm.strip_citations(raw)
-    if not cited or _looks_broken(text, context_chunks):
+    if not cited and re.fullmatch(r"(?i)(?:уточните|подскажите|какую именно|какой именно)[^.!?0-9:]*[?]", text):
+        return _result(text, retrieved=retrieved, context_chunk_ids=context_ids, started=started)
+    if not cited or not valid_references(raw, context_chunks) or _looks_broken(text, context_chunks) or _garbled(raw):
         # Модель вернула заголовок источника или пустоту вместо ответа: показываем лучший фрагмент.
         # Без корректной ссылки показываем сам фрагмент, не приписывая ему слова модели.
         best = context_chunks[cited[0] - 1] if cited else context_chunks[0]
@@ -306,7 +314,7 @@ def _cache_get(q: str) -> dict[str, Any] | None:
 
 
 def _cache_put(q: str, result: dict[str, Any]) -> None:
-    if result.get("error") or not result.get("retrieved"):
+    if result.get("error") or result.get("contextual") or not result.get("retrieved"):
         return
     with _cache_lock:
         _cache[_cache_key(q)] = (time.monotonic(), dict(result))
