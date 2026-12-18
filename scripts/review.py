@@ -27,6 +27,11 @@ def render(source, kb):
         if not meta["kb_unchanged"] or hashlib.sha256(data).hexdigest() != meta["kb_sha256"]:
             raise ValueError("Нужен снимок базы, использованный при прогоне.")
         questions = {q["id"]: q for q in meta["questions"]}
+        if any(key.startswith("directory-") for q in questions.values() for key in q["context_chunk_ids"]):
+            if not __package__:
+                sys.path.insert(0, str(ROOT))
+            from src.staff import records
+            chunks.update({entry["chunk_id"]: entry for entry in records()})
 
     def evidence(ids):
         result = []

@@ -21,10 +21,10 @@ from datetime import datetime, timezone
 from typing import Any
 
 from src import feedback
-from src import llm, retriever
+from src import llm, retriever, staff
 from src.config import settings
 from src.messages import msg
-from src.grounding import live_data_limit, scholarship_amount, valid_references
+from src.grounding import live_data_limit, scholarship_amount, stipend_overview, stipend_query, valid_references
 
 _GREETING_RE = re.compile(
     r"^\s*(начать|старт|start|привет\w*|здравствуй\w*|добрый\s+(день|вечер)|доброе\s+утро|hi|hello)[\s!.)]*$",
@@ -63,9 +63,10 @@ _EDUCATION_LEVEL_RE = re.compile(
     re.IGNORECASE,
 )
 _EDUCATION_FOLLOWUP_RE = re.compile(
-    r"^(?:а\s+)?(?:для\s+)?(?:студент\w*\s+)?"
+    r"^(?:а\s+)?(?:(?:если\s+)?я\s+(?:учусь\s+)?)?(?:(?:в|для)\s+)?(?:студент\w*\s+)?"
     r"(?:(?P<college>спо|колледж\w*|многопрофильн\w*\s+колледж\w*|"
-    r"средн\w+\s+профессиональн\w+\s+образовани\w*)|во|высш\w+\s+образовани\w*)[\s?.!]*$",
+    r"средн\w+\s+профессиональн\w+\s+образовани\w*)|во|вузе?|бакалавриат\w*|специалитет\w*|"
+    r"магистратур\w*|высш\w+\s+образовани\w*)[\s?.!]*$",
     re.IGNORECASE,
 )
 
@@ -204,6 +205,19 @@ def _rag(
     top_k = settings.top_k + max(0, extra_k)
     try:
         index = retriever.get_index(settings)
+        chunks = getattr(index, "chunks", [])
+        direct = staff.lookup(q, chunks)
+        if not direct and stipend_query(q):
+            direct = stipend_overview(q, chunks)
+            if not direct and re.search(r"\b(?:у меня|моя|мне)\b", q, re.I):
+                direct = ("Я не вижу ваших начислений. Уточните вид стипендии и уровень обучения (ВО или СПО).", [])
+        if direct:
+            text, evidence = direct
+            return _result(
+                text, sources=[_source(c) for c in evidence],
+                retrieved=[retriever.Hit(c, 1.0, i).as_retrieved() for i, c in enumerate(evidence, 1)],
+                context_chunk_ids=[c["chunk_id"] for c in evidence], started=started,
+            )
         hits = index.search(retrieval_query, top_k, settings)
         clarification = _ambiguous_short_reply(retrieval_query)
         if clarification:
@@ -368,7 +382,7 @@ def _cache_key(q: str) -> tuple[str, str, str, str]:
 
 def _answer_version() -> str:
     """Версия «база + модель»: закреплённый 👍 ответ действует, только пока она не сменилась."""
-    return f"standalone-v6|{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
+    return f"standalone-v7|{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
 
 
 def _cache_drop(q: str) -> None:
@@ -416,6 +430,10 @@ def answer_dialogue(question: str, history: list[dict[str, str]]) -> dict[str, A
     if history and (not previous or any(not _GREETING_RE.match(t) and t != q for t in previous)):
         if previous:
             resolved = _resolve_education_followup(q, previous[-1])
+            if not resolved and stipend_query(previous[-1]):
+                level = _EDUCATION_FOLLOWUP_RE.fullmatch(q)
+                if level:
+                    resolved = previous[-1] + (" СПО" if level["college"] else " ВО")
             if resolved:
                 return _answer_internal(q, history=history, resolved_question=resolved, started=started)
         try:

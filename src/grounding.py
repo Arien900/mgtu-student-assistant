@@ -137,3 +137,53 @@ def valid_references(text: str, chunks: list[dict[str, Any]]) -> bool:
         evidence_text.extend((_literal(title), _literal(c["text"])))
     return (links <= evidence_links and numbers <= evidence_numbers
             and all(any(name in passage for passage in evidence_text) for name in names))
+
+
+def stipend_query(question: str) -> bool:
+    """Общий вопрос о размере без дат, назначения, особых условий и движения денег."""
+    q = _literal(question)
+    if not re.search(r"\b(?:стипенди[яию]|стипух[аиу]|стип[ауые])\b", q):
+        return False
+    rest = re.sub(
+        r"\b(?:а|я|у|меня|мне|моя|моей|мою|какая|какой|какую|сколько|скока|размер|сумма|"
+        r"подскажите|пожалуйста|сейчас|получаю|платят|обычн\w*|базов\w*|государственн\w*|"
+        r"стипенди[яию]|стипух[аиу]|стип[ауые]|академическ\w*|социальн\w*|"
+        r"в|на|для|студент\w*|мгту|во|вузе?|спо|колледж\w*|бакалавриат\w*|специалитет\w*|магистратур\w*)\b",
+        "", q,
+    )
+    return not re.search(r"\w", rest)
+
+
+def stipend_overview(question: str, chunks: list[dict[str, Any]]) -> tuple[str, list[dict]] | None:
+    """Базовые ставки из таблицы, без вывода о личном праве на выплаты."""
+    q = _literal(question)
+    college = re.search(r"\b(?:спо|колледж\w*)\b", q)
+    higher = re.search(r"\b(?:во|вузе?|бакалавриат\w*|специалитет\w*|магистратур\w*)\b", q)
+    lines, sources = [], []
+    for stem, label in (("академическ", "Академическая"), ("социальн", "Социальная")):
+        if ("социальн" in q or "академическ" in q) and stem not in q:
+            continue
+        rates = {}
+        for chunk in chunks:
+            for m in _SCHOLARSHIP_AMOUNTS.finditer(chunk["text"]):
+                if m[1].casefold() == stem:
+                    rates[tuple(int("".join(v.split())) for v in m.groups()[1:])] = chunk
+        if len(rates) != 1:
+            continue
+        (vo, spo), source = next(iter(rates.items()))
+        values = []
+        if not college or higher:
+            values.append(f"ВО — {vo:,} руб.".replace(",", " "))
+        if not higher or college:
+            values.append(f"колледж (СПО) — {spo:,} руб.".replace(",", " "))
+        lines.append(label + ": " + ", ".join(values))
+        if source not in sources:
+            sources.append(source)
+    if not lines:
+        return None
+    text = "Я не вижу ваших начислений. Базовые размеры стипендий по данным МГТУ:\n" + "\n".join(lines)
+    if "социальн" in q and not (college or higher):
+        text += "\nВас интересуют условия назначения или подача заявления?"
+    elif not college and not higher:
+        text += "\nВы учитесь в вузе или в колледже?"
+    return text, sources
