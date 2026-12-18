@@ -43,7 +43,10 @@ def test_set_is_large_unique_and_linked_to_kb():
             assert not ids, r["id"]
         assert all(i in chunks for i in ids), r["id"]
         assert r["expected_doc_id"] == (chunks[ids[0]]["doc_id"] if ids else "")
-    assert not any(r["notes"].endswith(f"from={sid}") for r in rows for sid in gen.SKIP_SCENARIOS)
+    with gen.SCENARIOS.open(encoding="utf-8-sig", newline="") as source:
+        expected = {r["id"] for r in csv.DictReader(source)}
+    assert expected <= {r["notes"].split("from=")[-1] for r in rows}
+    assert gen.build() == rows
 
 
 def test_variants_are_deterministic_and_change_text():

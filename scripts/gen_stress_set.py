@@ -6,8 +6,7 @@
 вежливые и разговорные вступления, лишний контекст.
 
 Откуда берутся вопросы:
-1. Сценарии основного benchmark (кроме 5, на которые база v0.2 уже отвечает,
-   см. docs/kb_v0.2_benchmark_impact.md) — в виде вариантов. Разметка (in_kb,
+1. Варианты всех сценариев основного benchmark. Разметка (in_kb,
    expected_chunk_ids, критерии) наследуется от исходного сценария.
 2. benchmark/stress/seed_questions.tsv — вопросы, составленные по тексту фрагментов базы v0.2;
    ожидаемый фрагмент — тот, по которому составлен вопрос (плюс фрагменты-дубли того же факта).
@@ -46,8 +45,9 @@ COLUMNS = [
     "refused", "correct", "faithful", "hallucination", "refusal_ok", "notes",
 ]
 
-# Сценарии, на которые база v0.2 уже отвечает: их старая разметка in_kb=no устарела.
-SKIP_SCENARIOS = {"q040", "q085", "q086", "q087", "q091"}
+# Варианты этих вопросов впервые добавлены после PR #23. Дописываем их в конец,
+# чтобы не перенумеровать существующие стресс-вопросы.
+APPENDED_SCENARIOS = {"q040", "q085", "q086", "q087", "q091"}
 
 # Обратный словарь сленга: нормальное слово -> как пишут студенты.
 # Формы берутся из data/slang.csv, чтобы проверять ровно то, что бот обязан понимать.
@@ -218,12 +218,16 @@ def build(seed_variants_per_question: int = 2) -> list[dict[str, str]]:
 
     # 1. варианты сценариев основного benchmark
     with SCENARIOS.open(encoding="utf-8-sig", newline="") as fh:
-        for sc in csv.DictReader(fh):
-            if sc["id"] in SKIP_SCENARIOS:
-                continue
-            ids = [x for x in (sc.get("expected_chunk_ids") or "").split(";") if x]
-            for kind, text in variants(sc["question"], SCENARIO_VARIANTS):
-                add(text, sc["category"], sc["in_kb"], sc["reference_answer_or_criteria"], ids, kind, sc["id"])
+        scenarios = list(csv.DictReader(fh))
+
+    def add_scenario(sc: dict[str, str]) -> None:
+        ids = [x for x in (sc.get("expected_chunk_ids") or "").split(";") if x]
+        for kind, text in variants(sc["question"], SCENARIO_VARIANTS):
+            add(text, sc["category"], sc["in_kb"], sc["reference_answer_or_criteria"], ids, kind, sc["id"])
+
+    for sc in scenarios:
+        if sc["id"] not in APPENDED_SCENARIOS:
+            add_scenario(sc)
 
     # 2–3. вопросы по фрагментам базы: исходный вопрос + N вариантов по кругу
     seeds = read_tsv(SEED_Q) + department_seeds(chunks)
@@ -248,6 +252,10 @@ def build(seed_variants_per_question: int = 2) -> list[dict[str, str]]:
         kinds = SEED_VARIANTS[n % len(SEED_VARIANTS):] + SEED_VARIANTS[: n % len(SEED_VARIANTS)]
         for kind, text in variants(question, kinds)[:2]:
             add(text, category, "no", criteria, [], kind, "seed")
+
+    for sc in scenarios:
+        if sc["id"] in APPENDED_SCENARIOS:
+            add_scenario(sc)
 
     # без дублей формулировок
     unique, seen = [], set()
