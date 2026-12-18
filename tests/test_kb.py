@@ -84,3 +84,23 @@ def test_kb_version_is_consistent():
     env = re.search(r"^KB_VERSION=(\S+)", (ROOT / ".env.example").read_text(encoding="utf-8"), re.M).group(1)
     assert build == config == env, (build, config, env)
 
+
+
+def test_coverage_v02_preserves_questions_and_evidence(chunks):
+    from collections import Counter
+
+    def rows(version):
+        with (ROOT / "benchmark" / f"independent_questions_{version}.csv").open(encoding="utf-8-sig", newline="") as fh:
+            return list(csv.DictReader(fh))
+
+    previous, current = rows("v0.1"), rows("v0.2")
+    assert len(current) == 50
+    assert [(r["id"], r["area"], r["question"]) for r in previous] == [
+        (r["id"], r["area"], r["question"]) for r in current
+    ]
+    assert Counter(r["answer_in_kb"] for r in current) == {"полностью": 34, "частично": 7, "нет": 9}
+    known = {c["chunk_id"] for c in chunks}
+    for row in current:
+        evidence = set(filter(None, row["evidence_chunk_ids"].split(";")))
+        assert bool(evidence) == (row["answer_in_kb"] != "нет")
+        assert evidence <= known and row["notes"].strip()
