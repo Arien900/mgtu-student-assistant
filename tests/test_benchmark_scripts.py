@@ -206,8 +206,8 @@ def test_calc_metrics_on_fake_results(tmp_path, capsys):
     assert f"строк: {len(scenarios)}" in out
     assert f"HitRate@5: 0.0000 (0/{n_retrieval})" in out
     assert "MRR@5:" in out
-    assert f"правильные отказы (in_kb=no, refused=true): 0.0000 (0/{n_no})" in out
-    assert f"ложные отказы     (in_kb=yes, refused=true): 0.0000 (0/{n_yes})" in out
+    assert f"отказы по флагу (in_kb=no, refused=true): 0.0000 (0/{n_no})" in out
+    assert f"отказы по флагу (in_kb=yes, refused=true): 0.0000 (0/{n_yes})" in out
     assert "n/a" in out
 
 def test_calc_metrics_formulas(tmp_path, capsys):
@@ -220,8 +220,8 @@ def test_calc_metrics_formulas(tmp_path, capsys):
     # по одному размеченному фрагменту, и каждый найден: Recall 1.0, Precision 1/5
     assert "Recall@5:    1.0000" in out
     assert "Precision@5: 0.2000" in out
-    assert "правильные отказы (in_kb=no, refused=true): 0.5000 (1/2)" in out
-    assert "ложные отказы     (in_kb=yes, refused=true): 0.3333 (1/3)" in out
+    assert "отказы по флагу (in_kb=no, refused=true): 0.5000 (1/2)" in out
+    assert "отказы по флагу (in_kb=yes, refused=true): 0.3333 (1/3)" in out
     assert "correct (in_kb=yes)                  : 0.3333 (1/3)" in out
     assert "hallucination (in_kb=no)             : 0.5000 (1/2)" in out
     # разбор ошибок: t2 - найден, но не использован; t3 - порог слишком жёсткий?
@@ -332,3 +332,61 @@ def test_calc_metrics_by_category(tmp_path, capsys):
     # общая метрика: 3 попадания из 4, MRR = (1 + 1/2 + 1/3 + 0) / 4
     assert "HitRate@5: 0.7500 (3/4)" in out
     assert f"MRR@5:     {(1 + 0.5 + 1 / 3 + 0) / 4:.4f}" in out
+
+
+def test_review_and_final_gate(tmp_path, capsys):
+    from scripts import review
+    from scripts.result_pair import check_final, verify_pair
+
+    def answer(q):
+        return dict(fake_answer(q), answer="<script>alert(1)</script>", context_chunk_ids=["camp-0002-01"])
+
+    path, meta_path, meta = run_benchmark.run(SCENARIOS, tmp_path, answer_fn=answer, settings=FAKE_SETTINGS)
+    html = review.render(path, ROOT / "data/processed/chunks.jsonl")
+    assert "&lt;script&gt;" in html and "<script>" not in html and "Контекст модели" in html
+    assert calc_metrics.main([str(path), "--final"]) == 1
+    assert "разметку" in capsys.readouterr().err
+    rows = read_rows(path)
+    for r in rows:
+        r.update(correct="yes", faithful="yes", hallucination="no",
+                 refusal_ok="yes" if r["in_kb"] == "yes" else "no")
+        if r["category"] == "ambiguous":
+            r["refusal_ok"] = ""
+    check_final(rows, meta)
+    rows[0]["hallucination"] = "yes"
+    with pytest.raises(ValueError, match="q001"):
+        check_final(rows, meta)
+    rows[0]["bot_answer"] = "другой прогон"
+    with pytest.raises(ValueError, match="CSV"):
+        verify_pair(rows, meta)
+    meta_path.unlink()
+    assert calc_metrics.main([str(path), "--final"]) == 1
+
+
+def test_new_run_clears_previous_qa_and_prints_latency(tmp_path, capsys):
+    path = tmp_path / "input.csv"
+    path.write_text("id,question,in_kb,expected_chunk_ids,retrieved_chunk_ids,bot_answer,refused,correct\n"
+                    "x,Q,yes,z,,,,yes\n", encoding="utf-8")
+    result, _, _ = run_benchmark.run(path, tmp_path, answer_fn=lambda q: dict(fake_answer(q), latency_ms=1230),
+                                     settings=FAKE_SETTINGS)
+    assert read_rows(result)[0]["correct"] == ""
+    assert calc_metrics.main([str(result)]) == 0
+    assert "p95 1.23" in capsys.readouterr().out
+
+
+def test_exchange_and_extra_questions(tmp_path):
+    from collections import Counter
+    from scripts.export_exchange import export
+    export(tmp_path)
+    with (tmp_path / "questions_v0.2.csv").open(encoding="utf-8-sig") as file:
+        rows = list(csv.DictReader(file))
+    assert len(rows) == 100 and set(rows[0]) == {"id", "question", "kb_version"}
+    extra = read_rows(ROOT / "benchmark/coverage_extra_v0.2.csv")
+    previous = scenario_rows() + read_rows(ROOT / "benchmark/independent_questions_v0.2.csv")
+    questions = {r["question"].casefold() for r in extra}
+    assert len(extra) == len(questions) == 50 and len({r["id"] for r in extra}) == 50
+    assert questions.isdisjoint(r["question"].casefold() for r in previous)
+    assert list(Counter(r["area"] for r in extra).values()) == [5] * 10
+    chunks = [json.loads(line) for line in (ROOT / "data/processed/chunks.jsonl").read_text(encoding="utf-8").splitlines()]
+    areas = {c["chunk_id"]: c["area"] for c in chunks}
+    assert all(areas[r["candidate_chunk_id"]] == r["area"] for r in extra if r["candidate_chunk_id"])

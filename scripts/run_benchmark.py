@@ -5,7 +5,7 @@
 - для каждого сценария вызывает answer(question) из src/assistant.py;
 - заполняет колонки прогона: retrieved_chunk_ids (в порядке rank, из поля retrieved),
   bot_answer, refused; колонки разметки (correct, faithful, hallucination, refusal_ok)
-  оставляет как есть (при составлении они пустые);
+  очищает перед новым прогоном;
 - сохраняет результат отдельным файлом benchmark/results_<kb_version>_<дата>.csv,
   существующий файл не перезаписывает: если имя занято, добавляет суффикс _2, _3, ...;
 - рядом кладёт файл метаданных прогона с тем же именем и расширением .json:
@@ -156,7 +156,9 @@ def run(scenarios_path: Path, out_dir: Path, answer_fn=None, settings=None, *, s
         settings = settings or default_settings
 
     started_at = datetime.now().astimezone()
+    from scripts.check_models import hardware_info
     snapshot = git_info(ROOT)
+    snapshot["hardware"] = hardware_info()
     chunks_file = ROOT / "data" / "processed" / "chunks.jsonl"
     kb_bytes = chunks_file.read_bytes()
     kb_hash = hashlib.sha256(kb_bytes).hexdigest()
@@ -183,6 +185,9 @@ def run(scenarios_path: Path, out_dir: Path, answer_fn=None, settings=None, *, s
     for n, row in enumerate(rows, 1):
         if progress:
             print(f"[{n}/{len(rows)}] {row['id']}  {row['question']}", flush=True)
+        for key in ("correct", "faithful", "hallucination", "refusal_ok"):
+            if key in row:
+                row[key] = ""
         result, exc_text = call_answer(answer_fn, row.get("question", ""))
         error = exc_text or result.get("error")
         if error:
@@ -245,6 +250,8 @@ def run(scenarios_path: Path, out_dir: Path, answer_fn=None, settings=None, *, s
         "questions": per_question,
     }
 
+    from scripts.result_pair import fingerprint
+    meta["results_sha256"] = fingerprint(rows)
     write_csv(csv_path, fieldnames, rows, lineterminator)
     scenarios_hash_after = hashlib.sha256(scenarios_path.read_bytes()).hexdigest()
     meta["scenarios_unchanged"] = scenarios_hash_before == scenarios_hash_after

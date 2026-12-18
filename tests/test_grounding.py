@@ -79,3 +79,25 @@ def test_wrong_version_and_invalid_embeddings(tmp_path, isolated_settings):
             retriever._normalize(vector)
     with pytest.raises(retriever.RetrievalError):
         retriever._dot([1], [1, 0])
+
+
+@pytest.mark.parametrize("reply", ["НЕТ_ДАННЫХ\nПриходите завтра в 19:00.",
+                                   "Нет точных данных. Но вам точно заплатят завтра.",
+                                   "НЕТ_ДАННЫХ\nСпросите в кабинете 777 [99]."])
+def test_unreferenced_hint_is_not_shown(reply, fake_ollama):
+    fake_ollama.reply = reply
+    result = assistant.answer("Где заказать справку?")
+    assert result["refused"] and result["answer"] == assistant.msg("no_data")
+
+
+def test_referenced_hint_still_discloses_missing_answer(fake_ollama):
+    fake_ollama.reply = "НЕТ_ДАННЫХ\nСправку делают три дня [1]."
+    result = assistant.answer("Где заказать справку?")
+    assert result["refused"] and "три дня" in result["answer"]
+    assert assistant.msg("no_data") in result["answer"]
+
+
+def test_schedule_word_boundaries():
+    assert live_data_limit("Когда можно посмотреть расписание?", []) is None
+    assert live_data_limit("Когда можно прийти на занятие?", []) is None
+    assert live_data_limit("Есть список замен пар?", [])
