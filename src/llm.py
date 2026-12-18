@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import re
 from typing import Any
 
@@ -105,6 +107,20 @@ class LLMError(RuntimeError):
 
 class LLMTimeout(LLMError):
     pass
+
+
+_generation_samples: ContextVar[list[int] | None] = ContextVar("generation_samples", default=None)
+
+
+@contextmanager
+def collect_generation_times():
+    """Собрать eval_duration Ollama для генерации по базе в пределах одного вопроса."""
+    samples: list[int] = []
+    token = _generation_samples.set(samples)
+    try:
+        yield samples
+    finally:
+        _generation_samples.reset(token)
 
 
 def build_context(chunks: list[dict[str, Any]]) -> str:
@@ -308,12 +324,17 @@ def chat(
     if resp.status_code != 200:
         raise LLMError(f"Ollama /api/chat вернула {resp.status_code}: {resp.text[:200]}")
     try:
-        text = (resp.json().get("message") or {}).get("content") or ""
+        data = resp.json()
+        text = (data.get("message") or {}).get("content") or ""
     except ValueError as exc:
         raise LLMError("Ollama вернула не JSON") from exc
     text = text.strip()
     if not text:
         raise LLMError("модель вернула пустой ответ")
+    samples = _generation_samples.get()
+    duration = data.get("eval_duration")
+    if samples is not None and messages and messages[0]["content"] == SYSTEM_PROMPT and type(duration) is int and duration >= 0:
+        samples.append(duration)
     return text
 
 

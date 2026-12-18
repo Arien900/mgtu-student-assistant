@@ -55,7 +55,7 @@ def test_unknown_link_and_mixed_citations_are_rejected(fake_ollama):
 
 def test_clarification_not_replaced_with_fact(fake_ollama):
     fake_ollama.reply = "Уточните, какая справка нужна?"
-    result = assistant.answer("Нужна справка")
+    result = assistant.answer("Нужна архивная справка")
     assert result["answer"] == fake_ollama.reply and not result["sources"] and not result["refused"]
 
 

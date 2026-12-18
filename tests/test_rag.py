@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import Mock
 
 import pytest
 import requests
 
 from src import llm, retriever
 from src.assistant import answer
+from src.llm import chat as ollama_chat
 from src.messages import msg
 from src.vk_bot import format_reply
 
@@ -76,7 +78,7 @@ def test_topic_check_failure_falls_back_to_no_data(fake_ollama):
 
 def test_title_instead_of_answer_replaced_by_fragment(fake_ollama):
     fake_ollama.reply = "Справки [1]"
-    res = answer("Как получить справку?")
+    res = answer("Как получить справку об обучении?")
     assert res["refused"] is False and "готовится три дня" in res["answer"]
     assert source_ids(res) == ["docs-t-01"]
 
@@ -107,7 +109,7 @@ def test_answer_with_sources_subset_of_context(fake_ollama):
 
 
 def test_context_only_chunks_above_threshold():
-    res = answer("Как получить справку?")
+    res = answer("Как получить справку об обучении?")
     passed = {r["chunk_id"] for r in res["retrieved"] if r["score"] >= 0.48}
     assert set(res["context_chunk_ids"]) == passed
     assert "stip-t-01" not in res["context_chunk_ids"]
@@ -115,13 +117,13 @@ def test_context_only_chunks_above_threshold():
 
 def test_without_citations_first_context_chunk_is_source(fake_ollama):
     fake_ollama.reply = "Справку заказывают в личном кабинете."
-    res = answer("Как получить справку?")
+    res = answer("Как получить справку об обучении?")
     assert source_ids(res) == [res["context_chunk_ids"][0]]
 
 
 def test_citation_out_of_range_ignored(fake_ollama):
     fake_ollama.reply = "Ответ [9]."
-    res = answer("Как получить справку?")
+    res = answer("Как получить справку об обучении?")
     assert source_ids(res) == [res["context_chunk_ids"][0]]
 
 
@@ -148,17 +150,27 @@ def test_off_topic_marker(fake_ollama):
 
 
 def test_generation_prompt_has_fragments_and_question(fake_ollama):
-    answer("Как получить справку?")
+    answer("Как получить справку об обучении?")
     system, user = fake_ollama.answer_calls[0]
     assert "НЕТ_ДАННЫХ" in system["content"] and "Магни" in system["content"]
-    assert "[1] (источник «Справки»)" in user["content"] and "ВОПРОС: Как получить справку?" in user["content"]
+    assert "[1] (источник «Справки»)" in user["content"] and "ВОПРОС: Как получить справку об обучении?" in user["content"]
+
+
+def test_generation_timer_excludes_auxiliary_calls(monkeypatch):
+    response = Mock(status_code=200)
+    response.json.return_value = {"message": {"content": "Ответ"}, "eval_duration": 1_234_000}
+    monkeypatch.setattr(llm.requests, "post", Mock(return_value=response))
+    with llm.collect_generation_times() as samples:
+        ollama_chat([{"role": "system", "content": llm.REWRITE_PROMPT}])
+        ollama_chat(llm.build_messages("Вопрос", []))
+    assert samples == [1_234_000]
 
 
 # ---------- сбои ----------
 
 def test_llm_timeout_gives_best_fragment_and_error(fake_ollama):
     fake_ollama.reply = llm.LLMTimeout("модель не ответила за 60 с")
-    res = answer("Как получить справку?")
+    res = answer("Как получить справку об обучении?")
     assert res["refused"] is False, "сбой - не отказ (п. 2)"
     assert res["error"].startswith("LLMTimeout")
     assert "готовится три дня" in res["answer"] and msg("llm_timeout_fallback") in res["answer"]
@@ -317,6 +329,17 @@ def test_one_word_ambiguous_query_asks_for_clarification(question, expected_part
     assert fake_ollama.chat_calls == [], "для неоднозначного слова LLM не должна угадывать или переписывать ответ"
 
 
+@pytest.mark.parametrize("question,options", [
+    ("Подскажите, где глянуть расписание", "занятий или экзаменов"),
+    ("Хочу оформить справку", "об обучении, о доходах или об оплате"),
+    ("Расскажите про общагу", "порядок заселения"),
+])
+def test_generic_queries_offer_choices_without_calling_llm(question, options, fake_ollama):
+    result = answer(question)
+    assert not result["refused"] and options in result["answer"]
+    assert result["retrieved"] and not result["context_chunk_ids"] and not fake_ollama.chat_calls
+
+
 @pytest.mark.parametrize("query,expected_terms", [
     ("Портал", ["образовательный", "каталог", "newlms", "доступ"]),
     ("Перевод", ["переход", "платного обучения", "бюджет", "другую специальность", "заявление"]),
@@ -344,7 +367,7 @@ def test_translation_request_is_not_answered_from_retrieved_documents(fake_ollam
 ])
 def test_explicit_natural_language_no_data_sets_refused(natural_answer, fake_ollama):
     fake_ollama.reply = natural_answer
-    res = answer("Как получить справку?")
+    res = answer("Как получить справку об обучении?")
 
     assert res["refused"] is True
     assert res["error"] is None
@@ -366,7 +389,7 @@ def test_natural_no_data_classifier_does_not_match_unrelated_negation():
 def test_answer_with_caveat_is_not_refusal(partial_answer, fake_ollama):
     # Факты с источником + оговорка о недостающих деталях - это ответ, а не отказ.
     fake_ollama.reply = partial_answer
-    res = answer("Как получить справку?")
+    res = answer("Как получить справку об обучении?")
     assert res["refused"] is False
     assert res["sources"]
 

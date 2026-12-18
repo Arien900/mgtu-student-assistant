@@ -55,7 +55,13 @@ blockquote{background:#edf6f5;padding:1rem;margin:0;white-space:pre-wrap}summary
         if questions:
             q = questions[key]
             cited = ", ".join(s["chunk_id"] for s in q["sources"])
+            total = q.get("latency_ms")
+            generation = q.get("generation_ms")
+            timing = f'Время answer() · {total} мс' if total is not None else 'Время answer() не записано'
+            if generation is not None:
+                timing += f' · генерация токенов ответа Ollama · {generation} мс'
             parts.append(f'<blockquote>{escape(row["bot_answer"])}</blockquote>'
+                         f'<p>{escape(timing)}</p>'
                          f'<p>Отказ по флагу · {escape(row["refused"])} · {escape(str(q["error"] or ""))}</p>'
                          f'<p>Поиск · {escape(row["retrieved_chunk_ids"])}<br>Источники из sources · {escape(cited)}</p>'
                          f'<details><summary>Контекст модели</summary>{evidence(q["context_chunk_ids"])}</details>')

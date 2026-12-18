@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import csv
 import hashlib
 import io
@@ -148,6 +149,11 @@ def call_answer(answer_fn, question: str) -> tuple[dict[str, Any], str | None]:
 
 def run(scenarios_path: Path, out_dir: Path, answer_fn=None, settings=None, *, smoke=False, progress=False) -> tuple[Path, Path, dict[str, Any]]:
     use_real_models = answer_fn is None
+    collect_times = nullcontext
+    if use_real_models:
+        from src.llm import collect_generation_times
+
+        collect_times = collect_generation_times
     if answer_fn is None or settings is None:
         from src.assistant import answer as default_answer
         from src.config import settings as default_settings
@@ -188,7 +194,8 @@ def run(scenarios_path: Path, out_dir: Path, answer_fn=None, settings=None, *, s
         for key in ("correct", "faithful", "hallucination", "refusal_ok"):
             if key in row:
                 row[key] = ""
-        result, exc_text = call_answer(answer_fn, row.get("question", ""))
+        with collect_times() as generation_times:
+            result, exc_text = call_answer(answer_fn, row.get("question", ""))
         error = exc_text or result.get("error")
         if error:
             errors += 1
@@ -216,6 +223,7 @@ def run(scenarios_path: Path, out_dir: Path, answer_fn=None, settings=None, *, s
                 "error": error,
                 "kb_version": result.get("kb_version"),
                 "latency_ms": result.get("latency_ms"),
+                "generation_ms": round(sum(generation_times) / 1_000_000, 2) if generation_times else None,
             }
         )
 
