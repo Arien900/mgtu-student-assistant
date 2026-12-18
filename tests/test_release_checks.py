@@ -113,6 +113,41 @@ def test_long_dependent_replica_reaches_resolver(question, fake_ollama):
     assert question in fake_ollama.chat_calls[-1][-1]["content"]
 
 
+@pytest.mark.parametrize("reply", ["А для СПО?", "А для студентов Многопрофильного колледжа?"])
+def test_education_followup_keeps_the_subject_and_category(reply, monkeypatch, fake_ollama):
+    resolve = Mock(side_effect=AssertionError("Уровень уже однозначно указан"))
+    monkeypatch.setattr(llm, "resolve_followup", resolve)
+    prior = "Сколько платят академическую стипендию студенту ВО?"
+    history = [{"role": "user", "content": prior}, {"role": "assistant", "content": "Сведения для ВО."}]
+    fake_ollama.reply = "Академическую стипендию назначают по итогам сессии [1]."
+    result = assistant.answer_dialogue(reply, history)
+    assert result["contextual"] and not result["error"] and not result["refused"]
+    resolve.assert_not_called()
+    prompt = fake_ollama.answer_calls[-1]
+    assert len(prompt) == 2
+    assert "Сколько платят академическую стипендию студенту СПО?" in prompt[-1]["content"]
+
+
+def test_education_followup_reads_the_amount_for_the_requested_level(monkeypatch, fake_ollama):
+    from types import SimpleNamespace
+
+    chunk = {
+        "chunk_id": "test-amount",
+        "text": "Размер государственной академической стипендии: "
+                "700 рублей для высшего образования и 450 рублей для среднего профессионального образования.",
+        "source_url": "https://example.test/amounts",
+    }
+    index = SimpleNamespace(search=lambda *args: [retriever.Hit(chunk, 0.9, 1)])
+    monkeypatch.setattr(retriever, "get_index", lambda *args: index)
+    history = [{"role": "user", "content": "Какой размер академической стипендии для ВО?"}]
+    result = assistant.answer_dialogue("А для студентов Многопрофильного колледжа?", history)
+
+    assert result["contextual"] and not result["refused"] and not result["error"]
+    assert "450 руб." in result["answer"] and "700" not in result["answer"]
+    assert result["sources"][0]["chunk_id"] == chunk["chunk_id"]
+    assert result["context_chunk_ids"] == [chunk["chunk_id"]] and not fake_ollama.chat_calls
+
+
 def test_only_original_peer_can_vote():
     record = Mock()
     bot = VkBot(assistant.settings, feedback_fn=record)

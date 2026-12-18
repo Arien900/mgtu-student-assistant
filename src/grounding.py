@@ -34,6 +34,13 @@ _NUMBER = re.compile(r"[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+(?![0-9])|[0-9]+")
 _NAMED_QUOTE = re.compile(
     r'(?i)\b(?:называ(?:ется|ются|лся|лась|лось|лись)|под\s+названием)\s+(?:«([^»]+)»|"([^"]+)")'
 )
+_SCHOLARSHIP_KIND = re.compile(r"\b(академическ|социальн)\w*\s+(?:стипенди|стипух|стип[ау])\w*")
+_SCHOLARSHIP_AMOUNTS = re.compile(
+    r"\bгосударственной\s+(академическ|социальн)ой\s+стипендии:\s*"
+    r"([0-9][0-9 \u00a0\u202f]*)\s+рублей\s+для\s+высшего\s+образования\s+и\s+"
+    r"([0-9][0-9 \u00a0\u202f]*)\s+рублей\s+для\s+среднего\s+профессионального\s+образования",
+    re.IGNORECASE,
+)
 
 
 def _numbers(text: str) -> set[str]:
@@ -52,6 +59,30 @@ def _links(text: str) -> set[str]:
 
 def _literal(text: str) -> str:
     return " ".join(text.casefold().replace("ё", "е").split())
+
+
+def scholarship_amount(question: str, chunks: list[dict[str, Any]]) -> tuple[str, dict[str, Any]] | None:
+    """Выбрать подписанную сумму из пар ВО/СПО для уточнения в диалоге."""
+    q = question.casefold()
+    kind = _SCHOLARSHIP_KIND.search(q)
+    level = re.search(r"\b(ВО|СПО)\b", question)
+    if not kind or not level or not re.search(r"\b(?:размер|сумм\w*|сколько)\b", q):
+        return None
+    if re.search(r"\b(?:повышен\w*|аспиран\w*|выплат\w*|курс\w*|или|и|вместо|при|если|без)\b", q):
+        return None
+    column = 2 if level[1] == "ВО" else 3
+    amounts: dict[str, dict[str, Any]] = {}
+    for chunk in chunks:
+        for match in _SCHOLARSHIP_AMOUNTS.finditer(chunk["text"]):
+            if match[1].casefold() == kind[1]:
+                amount = "".join(match[column].split())
+                amounts.setdefault(amount, chunk)
+    if len(amounts) != 1:
+        return None
+    (amount, source), = amounts.items()
+    formatted = f"{int(amount):,}".replace(",", " ")
+    name = "академической" if kind[1] == "академическ" else "социальной"
+    return f"Размер государственной {name} стипендии для {level[1]} составляет {formatted} руб.", source
 
 
 def live_data_limit(question: str, chunks: list[dict[str, Any]] | None = None) -> str | None:

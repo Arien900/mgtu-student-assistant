@@ -24,7 +24,7 @@ from src import feedback
 from src import llm, retriever
 from src.config import settings
 from src.messages import msg
-from src.grounding import live_data_limit, valid_references
+from src.grounding import live_data_limit, scholarship_amount, valid_references
 
 _GREETING_RE = re.compile(
     r"^\s*(начать|старт|start|привет\w*|здравствуй\w*|добрый\s+(день|вечер)|доброе\s+утро|hi|hello)[\s!.)]*$",
@@ -57,6 +57,17 @@ _TRANSLATION_REQUEST_RE = re.compile(
     r"\b(?:переведи(?:те)?|перевести)\b.*\b(?:на\s+англ(?:ийский)?|на\s+другой\s+язык)\b",
     re.IGNORECASE,
 )
+_EDUCATION_LEVEL_RE = re.compile(
+    r"\b(?:(?-i:ВО|СПО)|высш\w+\s+образовани\w*|средн\w+\s+профессиональн\w+\s+образовани\w*|"
+    r"многопрофильн\w+\s+колледж\w*|бакалавриат\w*|специалитет\w*)\b",
+    re.IGNORECASE,
+)
+_EDUCATION_FOLLOWUP_RE = re.compile(
+    r"^(?:а\s+)?(?:для\s+)?(?:студент\w*\s+)?"
+    r"(?:(?P<college>спо|колледж\w*|многопрофильн\w*\s+колледж\w*|"
+    r"средн\w+\s+профессиональн\w+\s+образовани\w*)|во|высш\w+\s+образовани\w*)[\s?.!]*$",
+    re.IGNORECASE,
+)
 
 
 def _ambiguous_short_reply(question: str) -> str | None:
@@ -66,6 +77,14 @@ def _ambiguous_short_reply(question: str) -> str | None:
         if re.fullmatch(pattern, topic):
             return f"Уточните, пожалуйста, {options}?"
     return None
+
+
+def _resolve_education_followup(question: str, previous: str) -> str | None:
+    """Если уточнён только уровень, сохранить предмет и тип вопроса."""
+    followup = _EDUCATION_FOLLOWUP_RE.fullmatch(question)
+    if not followup or len(_EDUCATION_LEVEL_RE.findall(previous)) != 1:
+        return None
+    return _EDUCATION_LEVEL_RE.sub("СПО" if followup["college"] else "ВО", previous)
 
 
 def _source(chunk: dict[str, Any]) -> dict[str, str]:
@@ -154,6 +173,7 @@ def _rag(
     *,
     history: list[dict[str, str]] | None = None,
     search_query: str | None = None,
+    education_followup: bool = False,
     avoid_answer: str | None = None,
     extra_k: int = 0,
 ) -> dict[str, Any]:
@@ -200,6 +220,15 @@ def _rag(
         return _result(msg(kind), refused=True, retrieved=retrieved, started=started)
     context_chunks = [h.chunk for h in context]
     context_ids = [c["chunk_id"] for c in context_chunks]
+
+    if education_followup:
+        amount = scholarship_amount(q, context_chunks)
+        if amount:
+            text, chunk = amount
+            return _result(
+                text, sources=[_source(chunk)], retrieved=retrieved,
+                context_chunk_ids=[chunk["chunk_id"]], started=started,
+            )
 
     # --- генерация ---
     try:
@@ -267,6 +296,7 @@ def _answer_internal(
     *,
     history: list[dict[str, str]] | None = None,
     search_query: str | None = None,
+    resolved_question: str | None = None,
     avoid_answer: str | None = None,
     extra_k: int = 0,
     started: float | None = None,
@@ -284,7 +314,8 @@ def _answer_internal(
         elif _TRANSLATION_REQUEST_RE.search(q):
             result = _result(msg("unsupported_task"), refused=True, started=started)
         else:
-            result = _rag(q, started, history=history, search_query=search_query,
+            result = _rag(resolved_question or q, started, history=None if resolved_question else history,
+                          search_query=search_query, education_followup=resolved_question is not None,
                           avoid_answer=avoid_answer, extra_k=extra_k)
     except Exception as exc:
         result = _result(msg("error"), error=f"{type(exc).__name__}: {exc}", started=started)
@@ -361,6 +392,10 @@ def answer_dialogue(question: str, history: list[dict[str, str]]) -> dict[str, A
     # даже при сбое resolve_followup или неизменном поисковом запросе.
     previous = [m.get("content", "") for m in history if m.get("role") == "user"]
     if history and (not previous or any(not _GREETING_RE.match(t) and t != q for t in previous)):
+        if previous:
+            resolved = _resolve_education_followup(q, previous[-1])
+            if resolved:
+                return _answer_internal(q, history=history, resolved_question=resolved, started=started)
         try:
             search_query = llm.resolve_followup(q, history, settings)
         except Exception:
