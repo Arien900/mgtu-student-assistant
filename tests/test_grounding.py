@@ -74,6 +74,21 @@ def test_links_without_scheme_are_checked_against_the_source():
     assert not valid_references("Заполните magtu.ru/example/other [1].", chunks)
 
 
+def test_stated_name_requires_literal_evidence():
+    chunks = [{"title": "Справочная служба", "text": "Заявки принимаются в личном кабинете."},
+              {"text": "Второй сервис называется «Панель учёта»."}]
+    assert valid_references('Служба называется "Справочная служба" [1].', chunks)
+    assert valid_references("Сервис называется «Панель учета» [2].", chunks)
+    assert not valid_references("Кабинет называется «Панель учёта» [1].", chunks)
+
+
+def test_generated_name_without_evidence_uses_excerpt(fake_ollama):
+    fake_ollama.reply = "Сервис называется «Мой личный документооборот» [1]."
+    result = assistant.answer("Как называется сервис, в котором заказывают справку?")
+    assert "Мой личный документооборот" not in result["answer"]
+    assert "личном кабинете" in result["answer"] and result["sources"]
+
+
 def test_no_data_hint_cannot_invent_room_number(fake_ollama):
     fake_ollama.reply = "НЕТ_ДАННЫХ\nУточните в кабинете 777 [1]."
     result = assistant.answer("Где заказать справку?")

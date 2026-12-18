@@ -31,6 +31,9 @@ _LINK = re.compile(
 _CITE = re.compile(r"\[([0-9]+)\]")
 _LIST_NUMBER = re.compile(r"(?m)^\s*[0-9]+[.)]\s+")
 _NUMBER = re.compile(r"[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+(?![0-9])|[0-9]+")
+_NAMED_QUOTE = re.compile(
+    r'(?i)\b(?:называ(?:ется|ются|лся|лась|лось|лись)|под\s+названием)\s+(?:«([^»]+)»|"([^"]+)")'
+)
 
 
 def _numbers(text: str) -> set[str]:
@@ -45,6 +48,10 @@ def _links(text: str) -> set[str]:
         re.sub(r"(?i)^https?://", "", link).rstrip(".,;:!?)]").rstrip("/")
         for link in _LINK.findall(text)
     }
+
+
+def _literal(text: str) -> str:
+    return " ".join(text.casefold().replace("ё", "е").split())
 
 
 def live_data_limit(question: str, chunks: list[dict[str, Any]] | None = None) -> str | None:
@@ -78,19 +85,24 @@ def live_data_limit(question: str, chunks: list[dict[str, Any]] | None = None) -
 
 
 def valid_references(text: str, chunks: list[dict[str, Any]]) -> bool:
-    """Проверить индексы ссылок, URL и цифры по процитированным фрагментам."""
+    """Проверить индексы, URL, цифры и явно заявленные названия в кавычках."""
     refs = _CITE.findall(text)
     if any(len(n) > 2 or not 1 <= int(n) <= len(chunks) for n in refs):
         return False
     links = _links(text)
     numbers = _numbers(text)
-    if not links and not numbers:
+    names = {_literal(angular or straight) for angular, straight in _NAMED_QUOTE.findall(text)}
+    if not links and not numbers and not names:
         return True
     evidence_links: set[str] = set()
     evidence_numbers: set[str] = set()
+    evidence_text: list[str] = []
     for ref in refs:
         c = chunks[int(ref) - 1]
+        title = c.get("title") or ""
         evidence_links.update(_links(c.get("source_url") or ""))
         evidence_links.update(_links(c["text"]))
-        evidence_numbers.update(_numbers(" ".join((c["text"], c.get("title") or "", c.get("updated_date") or ""))))
-    return links <= evidence_links and numbers <= evidence_numbers
+        evidence_numbers.update(_numbers(" ".join((c["text"], title, c.get("updated_date") or ""))))
+        evidence_text.extend((_literal(title), _literal(c["text"])))
+    return (links <= evidence_links and numbers <= evidence_numbers
+            and all(any(name in passage for passage in evidence_text) for name in names))
