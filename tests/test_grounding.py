@@ -58,6 +58,20 @@ def test_clarification_not_replaced_with_fact(fake_ollama):
     assert result["answer"] == fake_ollama.reply and not result["sources"] and not result["refused"]
 
 
+def test_digits_must_appear_in_cited_evidence():
+    chunks = [{"text": "Для ВО установлена стипендия 3 078 рублей."},
+              {"text": "На 1 курсе действуют особые условия."}]
+    assert valid_references("1. Для ВО — 3078 рублей [1].", chunks)
+    assert not valid_references("На 1 курсе ВО — 3078 рублей [1].", chunks)
+    assert not valid_references("Для ВО — 3 079 рублей [1].", chunks)
+
+
+def test_no_data_hint_cannot_invent_room_number(fake_ollama):
+    fake_ollama.reply = "НЕТ_ДАННЫХ\nУточните в кабинете 777 [1]."
+    result = assistant.answer("Где заказать справку?")
+    assert result["refused"] and "777" not in result["answer"]
+
+
 def test_boot_retries_network_error(monkeypatch, isolated_settings):
     bot = VkBot(isolated_settings)
     bot.sleep = Mock()
@@ -108,6 +122,7 @@ def test_schedule_word_boundaries():
     "Работает ли сейчас Центр единого окна?",
     "Завтра меня примут в деканате?",
     "Можно сейчас зайти в бухгалтерию?",
+    "Щас можно заглянуть в читальный зал библиотеки?",
 ])
 def test_visit_requires_live_confirmation(question, fake_ollama):
     fake_ollama.reply = "Вас точно примут в аудитории 136 [1]."
@@ -128,3 +143,10 @@ def test_visit_requires_live_confirmation(question, fake_ollama):
 ])
 def test_published_hours_and_online_access_remain_searchable(question):
     assert live_data_limit(question, []) is None
+
+
+def test_known_live_limit_skips_query_rewrite(fake_ollama, monkeypatch, isolated_settings):
+    monkeypatch.setattr(assistant, "settings", replace(isolated_settings, query_rewrite_below=1.0))
+    result = assistant.answer("Профком сейчас открыт?")
+    assert result["refused"] and result["retrieved"] and not result["error"]
+    assert not fake_ollama.chat_calls

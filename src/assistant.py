@@ -153,20 +153,27 @@ def _rag(
     try:
         index = retriever.get_index(settings)
         hits = index.search(retrieval_query, top_k, settings)
-        clarification = _ambiguous_short_reply(q)
+        clarification = _ambiguous_short_reply(retrieval_query)
         if clarification:
             retrieved = [h.as_retrieved() for h in hits]
             return _result(clarification, retrieved=retrieved, started=started)
-        rewritten = None
-        if hits and hits[0].score < settings.query_rewrite_below:
-            # Разговорный вопрос: просим модель переписать его литературно и ищем ещё раз.
-            candidate = _rewrite(retrieval_query)
-            if candidate:
-                again = index.search(candidate, top_k, settings)
-                if again and again[0].score > hits[0].score:
-                    hits, rewritten = again, candidate
     except retriever.RetrievalError as exc:
         return _result(msg("error"), error=f"RetrievalError: {exc}", started=started)
+    limit = live_data_limit(q) or live_data_limit(retrieval_query)
+    if limit:
+        return _result(limit, refused=True, retrieved=[h.as_retrieved() for h in hits], started=started)
+
+    rewritten = None
+    if hits and hits[0].score < settings.query_rewrite_below:
+        # Не отбрасываем исходную выдачу, если дополнительный поиск не удался.
+        candidate = _rewrite(retrieval_query)
+        if candidate:
+            try:
+                again = index.search(candidate, top_k, settings)
+            except retriever.RetrievalError:
+                again = []
+            if again and again[0].score > hits[0].score:
+                hits, rewritten = again, candidate
     retrieved = [h.as_retrieved() for h in hits]
 
     # --- порог: отказ без генерации ответа ---
@@ -186,7 +193,9 @@ def _rag(
 
     # --- генерация ---
     try:
-        messages = llm.build_messages(q, context_chunks, rewritten, history=history, avoid_answer=avoid_answer)
+        messages = llm.build_messages(
+            q, context_chunks, rewritten or search_query, history=history, avoid_answer=avoid_answer,
+        )
         raw = llm.chat(messages, settings)
         if _garbled(raw):
             # Qwen изредка смешивает алфавиты внутри слова («специaleducationalного»): одна повторная попытка
@@ -296,7 +305,7 @@ def _cache_key(q: str) -> tuple[str, str, str, str]:
 
 def _answer_version() -> str:
     """Версия «база + модель»: закреплённый 👍 ответ действует, только пока она не сменилась."""
-    return f"standalone-v4|{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
+    return f"standalone-v5|{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
 
 
 def _cache_drop(q: str) -> None:

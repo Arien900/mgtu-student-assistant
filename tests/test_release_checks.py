@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 
-from src import assistant, feedback, llm
+from src import assistant, feedback, llm, retriever
 from src.messages import msg
 from src.vk_bot import VkApiError, VkBot
 
@@ -71,6 +71,46 @@ def test_rejected_rewrite_does_not_reach_prompt(fake_ollama, monkeypatch):
     fake_ollama.rewrite_reply = "Какая завтра погода?"
     assistant.answer(Q)
     assert fake_ollama.rewrite_reply not in fake_ollama.answer_calls[-1][-1]["content"]
+
+
+def test_failed_optional_search_preserves_initial_evidence(fake_ollama, monkeypatch, isolated_settings):
+    from dataclasses import replace
+
+    monkeypatch.setattr(assistant, "settings", replace(isolated_settings, query_rewrite_below=1.0))
+    fake_ollama.rewrite_reply = "Где заказать справку?"
+    search = retriever.Index.search
+
+    def fail_on_rewrite(index, query, *args):
+        if query == fake_ollama.rewrite_reply:
+            raise retriever.RetrievalError("тестовый сбой повторного поиска")
+        return search(index, query, *args)
+
+    monkeypatch.setattr(retriever.Index, "search", fail_on_rewrite)
+    result = assistant.answer(Q)
+    assert not result["error"] and not result["refused"] and result["sources"]
+
+
+def test_empty_quoted_rewrite_is_ignored(fake_ollama):
+    fake_ollama.rewrite_reply = "«»"
+    assert llm.rewrite_query(Q) == ""
+
+
+def test_resolved_topic_used_for_clarification_and_answer(monkeypatch, fake_ollama):
+    monkeypatch.setattr(llm, "resolve_followup", lambda *args: Q)
+    result = assistant.answer_dialogue("Портал?", HISTORY)
+    assert result["contextual"] and result["sources"]
+    prompt = fake_ollama.answer_calls[-1][-1]["content"]
+    assert "Портал?" in prompt and Q in prompt
+
+
+@pytest.mark.parametrize("question", [
+    "А для студентов Многопрофильного колледжа?",
+    "А завтра до скольки там принимают?",
+])
+def test_long_dependent_replica_reaches_resolver(question, fake_ollama):
+    fake_ollama.reply = "Где получить справку об обучении студенту колледжа?"
+    assert llm.resolve_followup(question, HISTORY) == fake_ollama.reply
+    assert question in fake_ollama.chat_calls[-1][-1]["content"]
 
 
 def test_only_original_peer_can_vote():

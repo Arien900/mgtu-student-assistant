@@ -11,10 +11,10 @@ _PERSONAL = re.compile(r"\b(?:у меня|у нас|мо(?:й|я|е|ю|и|их|�
 _PAYMENT = re.compile(r"\b(?:стипенди\w*|стипух\w*|стип[ауые]|выплат\w*)\b")
 _TRANSFER = re.compile(r"\b(?:прид[еу]т|пришл\w*|поступ\w*|зачисл\w*|упад[еу]т|перевед\w*)\b")
 # График подразделения не подтверждает приём в конкретный день.
-_VISIT_TIME = re.compile(r"\b(?:сегодня|завтра|послезавтра|сейчас|прямо теперь|без уточнения|без звонка)\b")
+_VISIT_TIME = re.compile(r"\b(?:сегодня|завтра|послезавтра|сейчас|щас|прямо теперь|без уточнения|без звонка)\b")
 _OFFICE = re.compile(
     r"\b(?:центр[аеу]?\s+(?:карьер\w*|единого окна)|деканат\w*|дирекци\w*|"
-    r"приемн\w+\s+комисси\w*|бухгалтери\w*|отдел кадров|профком\w*|библиотек[аеуы]|кабинет\s*№?\s*\d+)\b"
+    r"приемн\w+\s+комисси\w*|бухгалтери\w*|отдел кадров|профком\w*|библиотек\w*|кабинет\s*№?\s*\d+)\b"
 )
 _VISIT = re.compile(
     r"\b(?:прийти|приду|приехать|подойти|зайти|попасть|заглянуть|принимают|принимает|"
@@ -22,17 +22,25 @@ _VISIT = re.compile(
 )
 _LINK = re.compile(r"(?i)\b(?:https?://|www\.)[^\s<>«»\[\]]+")
 _CITE = re.compile(r"\[([0-9]+)\]")
+_LIST_NUMBER = re.compile(r"(?m)^\s*[0-9]+[.)]\s+")
+_NUMBER = re.compile(r"[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+(?![0-9])|[0-9]+")
 
 
-def live_data_limit(question: str, chunks: list[dict[str, Any]]) -> str | None:
-    """У снимка базы нет доступа к расписанию группы или банковским операциям."""
+def _numbers(text: str) -> set[str]:
+    # 3 078 и 3078 — одна сумма. Нумерацию списка и ссылки отдельно проверяем.
+    text = _LIST_NUMBER.sub("", _LINK.sub("", _CITE.sub("", text)))
+    return {re.sub(r"\s+", "", part).lstrip("0") or "0" for part in _NUMBER.findall(text)}
+
+
+def live_data_limit(question: str, chunks: list[dict[str, Any]] | None = None) -> str | None:
+    """Границы статической базы. Проверку сведений о заменах делаем только с контекстом."""
     q = question.casefold().replace("ё", "е")
     if (_VISIT_TIME.search(q) and _OFFICE.search(q) and _VISIT.search(q)
             and not re.search(r"\b(?:по графику|по расписанию|по опубликованному графику|обычно)\b", q)):
         return ("Не могу подтвердить, что вас примут в указанное время. "
                 "Перед поездкой уточните кабинет и часы приёма у сотрудников подразделения "
                 "по контактам на официальном сайте МГТУ.")
-    if _CLASS.search(q) and _CHANGE.search(q):
+    if chunks is not None and _CLASS.search(q) and _CHANGE.search(q):
         if not any(_CLASS.search(s) and _CHANGE.search(s)
                    for c in chunks for s in [c["text"].casefold().replace("ё", "е")]):
             return ("В моей базе нет подтверждённых сведений о заменах и переносах занятий. "
@@ -52,16 +60,19 @@ def live_data_limit(question: str, chunks: list[dict[str, Any]]) -> str | None:
 
 
 def valid_references(text: str, chunks: list[dict[str, Any]]) -> bool:
-    """Отклонить выдуманные URL, нулевые и выходящие за пределы контекста ссылки."""
+    """Проверить индексы ссылок, URL и цифры по процитированным фрагментам."""
     refs = _CITE.findall(text)
     if any(len(n) > 2 or not 1 <= int(n) <= len(chunks) for n in refs):
         return False
     links = {link.rstrip(".,;:!?)]") for link in _LINK.findall(text)}
-    if not links:
+    numbers = _numbers(text)
+    if not links and not numbers:
         return True
-    evidence = set()
+    evidence_links: set[str] = set()
+    evidence_numbers: set[str] = set()
     for ref in refs:
         c = chunks[int(ref) - 1]
-        evidence.add(c.get("source_url", ""))
-        evidence.update(link.rstrip(".,;:!?)]") for link in _LINK.findall(c["text"]))
-    return links <= evidence
+        evidence_links.add(c.get("source_url", ""))
+        evidence_links.update(link.rstrip(".,;:!?)]") for link in _LINK.findall(c["text"]))
+        evidence_numbers.update(_numbers(" ".join((c["text"], c.get("title") or "", c.get("updated_date") or ""))))
+    return links <= evidence_links and numbers <= evidence_numbers
