@@ -179,19 +179,23 @@ def check_answer() -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--answer", action="store_true", help="задать боту один настоящий вопрос")
+    parser.add_argument("--no-vk", action="store_true", help="только локальная проверка Ollama и базы")
     args = parser.parse_args()
     if not check_python():
         return 1
     from src.config import settings
 
-    check_env(settings)
+    if not args.no_vk:
+        check_env(settings)
     ollama_ok = check_ollama(settings)
     check_kb(settings, ollama_ok)
-    check_vk(settings)
-    if args.answer and ollama_ok:
+    if not args.no_vk:
+        check_vk(settings)
+    if args.answer and ollama_ok and not _failed:
         check_answer()
     print()
-    print("Есть ошибки, исправьте пункты FAIL." if _failed else "Всё готово: python -m src.vk_bot")
+    ready = "Локальная проверка пройдена. ВК не проверялся." if args.no_vk else "Всё готово: python -m src.vk_bot"
+    print("Есть ошибки, исправьте пункты FAIL." if _failed else ready)
     return 1 if _failed else 0
 
 

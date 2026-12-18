@@ -29,6 +29,7 @@ import csv
 import io
 import json
 import sys
+from statistics import median
 from pathlib import Path
 from typing import Any
 
@@ -211,9 +212,6 @@ def main(argv: list[str] | None = None) -> int:
         meta_by_id = {str(q.get("id")): q for q in meta.get("questions", [])}
     failed_ids = {qid for qid, q in meta_by_id.items() if q.get("error")}
 
-    if args.k is not None and args.k < 1:
-        print("k должно быть положительным", file=sys.stderr)
-        return 1
     if args.k is not None:
         k = args.k
     elif meta and isinstance(meta.get("top_k"), int):
@@ -221,6 +219,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         k = 5
 
+    if k < 1 or (meta and isinstance(meta.get("top_k"), int) and k > meta["top_k"]):
+        print("k должно быть положительным и не больше TOP_K прогона", file=sys.stderr)
+        return 1
     print(f"Файл результатов: {args.results}  строк: {len(rows)}")
     if meta:
         dirty = "  (есть незакоммиченные изменения)" if meta.get("git_dirty") else ""
@@ -233,6 +234,11 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"Метаданные прогона не найдены ({meta_path.name}): kb_version, TOP_K, порог, модель и коммит неизвестны")
     print(f"k = {k}")
+    latencies = [q["latency_ms"] / 1000 for q in meta_by_id.values()
+                 if not q.get("error") and isinstance(q.get("latency_ms"), (float, int))]
+    if latencies:
+        print(f"Время успешных ответов (n={len(latencies)}), с: медиана {median(latencies):.2f}, "
+              f"максимум {max(latencies):.2f}")
     if failed_ids:
         print(f"Технические сбои answer() (в метрики не входят): {len(failed_ids)} - {', '.join(sorted(failed_ids))}")
 

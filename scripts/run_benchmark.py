@@ -147,6 +147,7 @@ def call_answer(answer_fn, question: str) -> tuple[dict[str, Any], str | None]:
 
 
 def run(scenarios_path: Path, out_dir: Path, answer_fn=None, settings=None, *, smoke=False, progress=False) -> tuple[Path, Path, dict[str, Any]]:
+    use_real_models = answer_fn is None
     if answer_fn is None or settings is None:
         from src.assistant import answer as default_answer
         from src.config import settings as default_settings
@@ -157,13 +158,18 @@ def run(scenarios_path: Path, out_dir: Path, answer_fn=None, settings=None, *, s
     started_at = datetime.now().astimezone()
     snapshot = git_info(ROOT)
     chunks_file = ROOT / "data" / "processed" / "chunks.jsonl"
-    kb_hash = hashlib.sha256(chunks_file.read_bytes()).hexdigest()
+    kb_bytes = chunks_file.read_bytes()
+    kb_hash = hashlib.sha256(kb_bytes).hexdigest()
+    if use_real_models and {json.loads(line).get("kb_version") for line in kb_bytes.splitlines() if line.strip()} != {settings.kb_version}:
+        raise ValueError("KB_VERSION в .env не соответствует базе знаний")
     scenarios_hash_before = hashlib.sha256(scenarios_path.read_bytes()).hexdigest()
     fieldnames, rows, lineterminator = read_csv(scenarios_path)
     missing = [c for c in ("id", "question", *RUN_COLUMNS) if c not in fieldnames]
     if missing:
         raise ValueError(f"В {scenarios_path} нет колонок: {', '.join(missing)}")
 
+    if not rows or len({r.get("id") for r in rows if r.get("id")}) != len(rows):
+        raise ValueError("Нужен непустой набор с уникальными идентификаторами")
     if smoke:
         rows = [r for r in rows if r["id"] in SMOKE_IDS]
         if len(rows) != len(SMOKE_IDS) or {r["id"] for r in rows} != SMOKE_IDS:
@@ -288,7 +294,8 @@ def main(argv: list[str] | None = None) -> int:
         print("Поиск не вернул фрагменты. Проверьте ошибки в JSON, Ollama и индекс.")
     if not meta["kb_unchanged"]:
         print("ВНИМАНИЕ: база изменилась во время прогона!")
-    if meta["errors_count"] or not meta["kb_unchanged"] or not meta["scenarios_unchanged"]:
+    if (meta["errors_count"] or not meta["kb_unchanged"] or not meta["scenarios_unchanged"]
+            or meta["kb_version_from_answer"] != [meta["kb_version"]]):
         return 2
     return 0
 

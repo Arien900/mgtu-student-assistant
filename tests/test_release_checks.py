@@ -116,7 +116,7 @@ def test_reset_does_not_reuse_contextual_answer(fake_ollama):
 def test_smoke_is_separate_and_reproducible(tmp_path, fake_ollama):
     from scripts import run_benchmark as bench
     source = bench.ROOT / "benchmark" / "scenarios.csv"
-    csv_path, json_path, meta = bench.run(source, tmp_path, smoke=True, progress=True)
+    csv_path, json_path, meta = bench.run(source, tmp_path, answer_fn=assistant.answer, smoke=True, progress=True)
     assert csv_path.parent == tmp_path / "smoke"
     assert csv_path.is_file() and json_path.is_file()
     assert meta["scenarios_count"] == 12 and meta["smoke"]
@@ -142,3 +142,26 @@ def test_failure_with_manual_labels_excluded_from_quality(tmp_path, capsys):
     assert calc_metrics.main([str(path)]) == 0
     line = next(x for x in capsys.readouterr().out.splitlines() if "correct (in_kb=yes)" in x)
     assert "1.0000 (1/1)" in line
+
+
+def test_release_check_stops_before_models_if_validation_fails(monkeypatch):
+    from scripts import release_check
+    run = Mock(return_value=Mock(returncode=1))
+    monkeypatch.setattr(release_check.subprocess, "run", run)
+    assert release_check.main(["--smoke"]) == 1
+    run.assert_called_once()
+
+
+def test_full_check_calculates_its_own_result_without_vk(monkeypatch, tmp_path):
+    from scripts import release_check, run_benchmark, calc_metrics
+    steps = Mock(return_value=Mock(returncode=0))
+    monkeypatch.setattr(release_check.subprocess, "run", steps)
+    path = tmp_path / "results_2.csv"
+    meta = dict(kb_unchanged=True, scenarios_unchanged=True, kb_version_from_answer=["v0.2"],
+                kb_version="v0.2", errors_count=0)
+    monkeypatch.setattr(run_benchmark, "run", Mock(return_value=(path, path.with_suffix(".json"), meta)))
+    metrics = Mock(return_value=0)
+    monkeypatch.setattr(calc_metrics, "main", metrics)
+    assert release_check.main(["--full"]) == 0
+    assert "--no-vk" in steps.call_args.args[0]
+    metrics.assert_called_once_with([str(path)])
