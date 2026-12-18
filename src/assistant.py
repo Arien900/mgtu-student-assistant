@@ -6,7 +6,7 @@
 Путь вопроса:
 1. Служебные случаи (пустое, слишком длинное, приветствие): ответ без поиска.
 2. Поиск top-k по базе (src/retriever.py). retrieved заполняется всегда, даже при отказе.
-3. Если лучший score ниже RELEVANCE_THRESHOLD: отказ no_data без запуска LLM.
+3. Если лучший score ниже RELEVANCE_THRESHOLD: проверка темы и отказ без генерации ответа.
 4. Генерация по фрагментам с порогом (src/llm.py). Маркер модели -> отказ no_data / off_topic.
 5. Сбой поиска или LLM: refused=false, error заполнен. Если поиск успел найти фрагменты,
    пользователь получает лучший из них с источником (режим «модель не успела»).
@@ -159,16 +159,16 @@ def _rag(
         rewritten = None
         if hits and hits[0].score < settings.query_rewrite_below:
             # Разговорный вопрос: просим модель переписать его литературно и ищем ещё раз.
-            rewritten = _rewrite(retrieval_query)
-            if rewritten:
-                again = index.search(rewritten, top_k, settings)
+            candidate = _rewrite(retrieval_query)
+            if candidate:
+                again = index.search(candidate, top_k, settings)
                 if again and again[0].score > hits[0].score:
-                    hits = again
+                    hits, rewritten = again, candidate
     except retriever.RetrievalError as exc:
         return _result(msg("error"), error=f"RetrievalError: {exc}", started=started)
     retrieved = [h.as_retrieved() for h in hits]
 
-    # --- порог: отказ без запуска модели ---
+    # --- порог: отказ без генерации ответа ---
     context = [h for h in hits if h.score >= settings.relevance_threshold]
     if not context:
         # Отказ без генерации ответа. Короткая проверка темы (несколько токенов) решает, какую реплику
@@ -215,12 +215,13 @@ def _rag(
                 text += "\n\n" + msg("see_also") + "\n" + "\n".join(lines)
         return _result(text, refused=True, retrieved=retrieved, context_chunk_ids=context_ids, started=started)
 
-    cited = llm.cited_numbers(raw, len(context_chunks)) or [1]
+    cited = llm.cited_numbers(raw, len(context_chunks))
     sources = [_source(context_chunks[n - 1]) for n in cited]
     text = llm.strip_citations(raw)
-    if _looks_broken(text, context_chunks):
+    if not cited or _looks_broken(text, context_chunks):
         # Модель вернула заголовок источника или пустоту вместо ответа: показываем лучший фрагмент.
-        best = context_chunks[cited[0] - 1]
+        # Без корректной ссылки показываем сам фрагмент, не приписывая ему слова модели.
+        best = context_chunks[cited[0] - 1] if cited else context_chunks[0]
         text, sources = f"{msg('found_in_kb')}\n\n{best['text'].strip()}", [_source(best)]
     return _result(text, sources=sources, retrieved=retrieved, context_chunk_ids=context_ids, started=started)
 
@@ -240,8 +241,10 @@ def _answer_internal(
     search_query: str | None = None,
     avoid_answer: str | None = None,
     extra_k: int = 0,
+    started: float | None = None,
 ) -> dict[str, Any]:
-    started = time.perf_counter()
+    if started is None:
+        started = time.perf_counter()
     q = (question or "").strip()
     try:
         if not q:
@@ -257,6 +260,8 @@ def _answer_internal(
                           avoid_answer=avoid_answer, extra_k=extra_k)
     except Exception as exc:
         result = _result(msg("error"), error=f"{type(exc).__name__}: {exc}", started=started)
+    if history:
+        result["contextual"] = True
     _log(q, result)
     return result
 
@@ -282,7 +287,7 @@ def _cache_key(q: str) -> tuple[str, str, str, str]:
 
 def _answer_version() -> str:
     """Версия «база + модель»: закреплённый 👍 ответ действует, только пока она не сменилась."""
-    return f"{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
+    return f"standalone-v2|{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
 
 
 def _cache_drop(q: str) -> None:
@@ -320,19 +325,20 @@ FEEDBACK_EXTRA_K = 3  # сколько фрагментов добавить, е
 def answer_dialogue(question: str, history: list[dict[str, str]]) -> dict[str, Any]:
     """Ответить с учётом предыдущих реплик и оценок 👍/👎, сохраняя формат результата."""
     q = (question or "").strip()
-    if not q or _GREETING_RE.match(q) or _TRANSLATION_REQUEST_RE.search(q):
+    if not q or len(q) > settings.max_question_chars or _GREETING_RE.match(q) or _TRANSLATION_REQUEST_RE.search(q):
         return _answer_internal(q)
-    search_query = q
-    if history:
+    started = time.perf_counter()
+    # Приветствие и повтор того же вопроса не требуют передачи истории.
+    # Любая переданная модели история исключает общий кэш
+    # даже при сбое resolve_followup или неизменном поисковом запросе.
+    previous = [m.get("content", "") for m in history if m.get("role") == "user"]
+    if history and (not previous or any(not _GREETING_RE.match(t) and t != q for t in previous)):
         try:
             search_query = llm.resolve_followup(q, history, settings)
         except Exception:
             search_query = q
-    standalone = search_query == q  # вопрос понятен без истории -> ответ можно переиспользовать
-    if not standalone:
-        return _answer_internal(q, history=history or None, search_query=search_query)
+        return _answer_internal(q, history=history, search_query=search_query, started=started)
 
-    started = time.perf_counter()
     store = feedback.get_store(settings.log_dir)
     stats = store.stats(q)
     if stats and stats.disliked:
@@ -341,7 +347,7 @@ def answer_dialogue(question: str, history: list[dict[str, str]]) -> dict[str, A
         if cached is not None and (cached.get("answer") or "") not in stats.bad_answers:
             return _served(q, cached, started, stats)
         avoid = stats.bad_answers[-1] if stats.bad_answers else None
-        result = _answer_internal(q, history=history or None, avoid_answer=avoid, extra_k=FEEDBACK_EXTRA_K)
+        result = _answer_internal(q, started=started, avoid_answer=avoid, extra_k=FEEDBACK_EXTRA_K)
         result["feedback_retry"] = True
         _cache_put(q, result)
         return result
@@ -352,7 +358,7 @@ def answer_dialogue(question: str, history: list[dict[str, str]]) -> dict[str, A
     cached = _cache_get(q)
     if cached is not None:
         return _served(q, cached, started, stats)
-    result = _answer_internal(q, history=history or None)
+    result = _answer_internal(q, started=started)
     _cache_put(q, result)
     if stats and stats.liked:
         result["helpful_votes"] = stats.up
@@ -365,7 +371,8 @@ def _served(q: str, result: dict[str, Any], started: float, stats: feedback.Ques
     result["latency_ms"] = int((time.perf_counter() - started) * 1000)
     if stats and stats.liked:
         result["helpful_votes"] = stats.up
-    _log(q, {**result, "cached": True})
+    result["cached"] = True
+    _log(q, result)
     return result
 
 
@@ -380,7 +387,8 @@ def register_feedback(
     """Учесть оценку из ВК: 👎 сбрасывает ответ из кэша, 👍 закрепляет его для следующих вопросов."""
     reply = (result or {}).get("answer")
     stats = feedback.get_store(settings.log_dir).record(
-        peer_id=peer_id, rating=rating, question=question, answer=reply, answer_id=answer_id
+        peer_id=peer_id, rating=rating, question=question, answer=reply, answer_id=answer_id,
+        contextual=bool((result or {}).get("contextual")),
     )
     if not question or stats is None:
         return
