@@ -10,6 +10,9 @@ _CLASS = re.compile(r"\b(?:пар(?:а|ы|у|е|ой|ам|ах)?|заняти\w*
 _PERSONAL = re.compile(r"\b(?:у меня|у нас|мо(?:й|я|е|ю|и|их|ей|его|ему|им|ем|ими)|наш(?:а|и|ей|его|у|ем|их)?|групп\w*)\b")
 _PAYMENT = re.compile(r"\b(?:стипенди\w*|стипух\w*|стип[ауые]|выплат\w*)\b")
 _TRANSFER = re.compile(r"\b(?:прид[еу]т|пришл\w*|поступ\w*|зачисл\w*|упад[еу]т|перевед\w*)\b")
+_PRIVATE_PHONE = re.compile(
+    r"\b(?:личн\w*|домашн\w*)\s+(?:телефон\w*|номер\w*\s+(?:мобильного\s+)?телефона)\b"
+)
 # График подразделения не подтверждает приём в конкретный день.
 _VISIT_TIME = re.compile(r"\b(?:сегодня|завтра|послезавтра|сейчас|щас|прямо теперь|без уточнения|без звонка)\b")
 _OFFICE = re.compile(
@@ -20,7 +23,11 @@ _VISIT = re.compile(
     r"\b(?:прийти|приду|приехать|подойти|зайти|попасть|заглянуть|принимают|принимает|"
     r"примут|примет|ведется прием|открыт[аоы]?|закрыт[аоы]?|работает|работают|будет работать)\b"
 )
-_LINK = re.compile(r"(?i)\b(?:https?://|www\.)[^\s<>«»\[\]]+")
+_LINK = re.compile(
+    r"(?i)\b(?:https?://|www\.)[^\s<>«»\[\]]+|"
+    r"(?<![\w@.-])(?:[a-z0-9-]+\.)+(?:ru|su|рф|edu|com|org|net)\b"
+    r"(?:[/?#][^\s<>«»\[\]]*)?"
+)
 _CITE = re.compile(r"\[([0-9]+)\]")
 _LIST_NUMBER = re.compile(r"(?m)^\s*[0-9]+[.)]\s+")
 _NUMBER = re.compile(r"[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+(?![0-9])|[0-9]+")
@@ -32,9 +39,20 @@ def _numbers(text: str) -> set[str]:
     return {re.sub(r"\s+", "", part).lstrip("0") or "0" for part in _NUMBER.findall(text)}
 
 
+def _links(text: str) -> set[str]:
+    # Модель иногда пишет URL без схемы. Сравниваем адрес и путь, включая параметры.
+    return {
+        re.sub(r"(?i)^https?://", "", link).rstrip(".,;:!?)]").rstrip("/")
+        for link in _LINK.findall(text)
+    }
+
+
 def live_data_limit(question: str, chunks: list[dict[str, Any]] | None = None) -> str | None:
     """Границы статической базы. Проверку сведений о заменах делаем только с контекстом."""
     q = question.casefold().replace("ё", "е")
+    if _PRIVATE_PHONE.search(q):
+        return ("В моей базе нет личных телефонов. Для связи с сотрудником проверьте "
+                "служебные контакты его подразделения на официальном сайте МГТУ.")
     if (_VISIT_TIME.search(q) and _OFFICE.search(q) and _VISIT.search(q)
             and not re.search(r"\b(?:по графику|по расписанию|по опубликованному графику|обычно)\b", q)):
         return ("Не могу подтвердить, что вас примут в указанное время. "
@@ -64,7 +82,7 @@ def valid_references(text: str, chunks: list[dict[str, Any]]) -> bool:
     refs = _CITE.findall(text)
     if any(len(n) > 2 or not 1 <= int(n) <= len(chunks) for n in refs):
         return False
-    links = {link.rstrip(".,;:!?)]") for link in _LINK.findall(text)}
+    links = _links(text)
     numbers = _numbers(text)
     if not links and not numbers:
         return True
@@ -72,7 +90,7 @@ def valid_references(text: str, chunks: list[dict[str, Any]]) -> bool:
     evidence_numbers: set[str] = set()
     for ref in refs:
         c = chunks[int(ref) - 1]
-        evidence_links.add(c.get("source_url", ""))
-        evidence_links.update(link.rstrip(".,;:!?)]") for link in _LINK.findall(c["text"]))
+        evidence_links.update(_links(c.get("source_url") or ""))
+        evidence_links.update(_links(c["text"]))
         evidence_numbers.update(_numbers(" ".join((c["text"], c.get("title") or "", c.get("updated_date") or ""))))
     return links <= evidence_links and numbers <= evidence_numbers

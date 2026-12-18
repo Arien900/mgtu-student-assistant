@@ -35,6 +35,7 @@ def test_no_live_data_when_search_has_a_near_match(question, fake_ollama):
     "Как заменить пропуск?",
     "Где находится экзаменационная комиссия?",
     "На какую карту перечисляется стипендия?",
+    "Какой служебный телефон у заведующей кафедрой?",
 ])
 def test_general_rule_still_available(question):
     assert live_data_limit(question, []) is None
@@ -64,6 +65,13 @@ def test_digits_must_appear_in_cited_evidence():
     assert valid_references("1. Для ВО — 3078 рублей [1].", chunks)
     assert not valid_references("На 1 курсе ВО — 3078 рублей [1].", chunks)
     assert not valid_references("Для ВО — 3 079 рублей [1].", chunks)
+
+
+def test_links_without_scheme_are_checked_against_the_source():
+    chunks = [{"text": "Документы: magtu.ru/example/form", "source_url": "https://magtu.ru/example/"}]
+    assert valid_references("Скачать можно на magtu.ru/example/form [1].", chunks)
+    assert valid_references("Подробности на magtu.ru/example [1].", chunks)
+    assert not valid_references("Заполните magtu.ru/example/other [1].", chunks)
 
 
 def test_no_data_hint_cannot_invent_room_number(fake_ollama):
@@ -149,4 +157,12 @@ def test_known_live_limit_skips_query_rewrite(fake_ollama, monkeypatch, isolated
     monkeypatch.setattr(assistant, "settings", replace(isolated_settings, query_rewrite_below=1.0))
     result = assistant.answer("Профком сейчас открыт?")
     assert result["refused"] and result["retrieved"] and not result["error"]
+    assert not fake_ollama.chat_calls
+
+
+def test_private_phone_query_cannot_return_unrelated_public_number(fake_ollama):
+    fake_ollama.reply = "Спросите по телефону +7 (000) 111-22-33 [1]."
+    result = assistant.answer("Подскажите личный номер телефона сотрудника лаборатории")
+    assert result["refused"] and not result["error"] and not result["sources"]
+    assert "служебные контакты его подразделения" in result["answer"]
     assert not fake_ollama.chat_calls
