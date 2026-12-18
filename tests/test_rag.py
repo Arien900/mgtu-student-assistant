@@ -460,3 +460,43 @@ def test_garbled_mixed_script_answer_is_regenerated(fake_ollama):
     assert "специ" not in res["answer"] and "личном кабинете" in res["answer"]
     from src import assistant
     assert not assistant._garbled("Портал newlms.magtu.ru и сайт https://magtu.ru/x, ЭБС Znanium")
+
+
+def test_named_section_orders_context_without_changing_ranks(fake_ollama):
+    fake_ollama.reply = "Справку о доходах выдаёт бухгалтерия [2]."
+    result = answer("Кто выдаёт справку о доходах на странице «Справки»?")
+    assert result["retrieved"][0]["chunk_id"] == "docs-t-02"
+    assert result["context_chunk_ids"] == ["docs-t-01", "docs-t-02"]
+    prompt = fake_ollama.answer_calls[0][-1]["content"]
+    assert prompt.index("об обучении") < prompt.index("о доходах")
+    assert not result["refused"] and source_ids(result) == ["docs-t-02"]
+
+
+def test_named_section_does_not_borrow_other_facts(fake_ollama):
+    fake_ollama.reply = llm.NO_DATA_MARKER
+    result = answer('Есть ли сведения о стипендии в разделе "справки" про справку о доходах?')
+    assert "stip-t-01" in [h["chunk_id"] for h in result["retrieved"]]
+    assert "stip-t-01" not in result["context_chunk_ids"]
+    assert "по итогам сессии" not in fake_ollama.answer_calls[0][-1]["content"]
+    assert result["refused"] and not result["sources"]
+
+
+@pytest.mark.parametrize("question", [
+    "Что в разделе «Архив» и в разделе «Книги»?",
+    "Как найти «Архив»?",
+    "Что в разделе «Архивы»?",
+    "Что на странице «Книги»?",
+])
+def test_uncertain_section_keeps_context(question):
+    from src.assistant import _section_context
+
+    chunks = [{"title": "Архив", "doc_id": "a", "chunk_id": "a-01"},
+              {"title": "Книги", "doc_id": "b", "chunk_id": "b-01"}]
+    assert _section_context(question, chunks) == chunks
+
+
+def test_same_title_in_different_documents_keeps_context():
+    from src.assistant import _section_context
+
+    chunks = [{"title": "Приём", "doc_id": doc, "chunk_id": doc + "-01"} for doc in ("b", "a")]
+    assert _section_context("Какие сроки в документе «Приём»?", chunks) == chunks

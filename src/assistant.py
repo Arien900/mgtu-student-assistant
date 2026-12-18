@@ -167,6 +167,28 @@ def _rewrite(q: str) -> str | None:
     return text if text and text.lower() != q.lower() else None
 
 
+_NAMED_SECTION = re.compile(
+    r'\b(?:в разделе|на странице|в документе)\s+(?:«([^»]+)»|"([^"]+)"|“([^”]+)”)',
+    re.IGNORECASE,
+)
+
+
+def _section_context(question: str, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Для явно названного источника читаем прошедшие порог части по порядку."""
+    match = _NAMED_SECTION.search(question)
+    if not match or re.search(r'[«“"]', _NAMED_SECTION.sub("", question, count=1)):
+        return chunks
+    title = next(value for value in match.groups() if value).strip().casefold()
+    selected = [c for c in chunks if (c.get("title") or "").strip().casefold() == title]
+    if not selected or selected[0] is not chunks[0]:
+        return chunks
+    doc = selected[0].get("doc_id")
+    if not doc or any(c.get("doc_id") != doc for c in selected):
+        return chunks
+    # В базе последний компонент chunk_id — порядковый номер внутри документа.
+    return sorted(selected, key=lambda c: c["chunk_id"].rsplit("-", 1)[-1].zfill(10))
+
+
 def _rag(
     q: str,
     started: float,
@@ -218,7 +240,7 @@ def _rag(
         # показать: «нет данных» или «я про учёбу в МГТУ». Для метрик оба случая - refused=true.
         kind = "no_data" if llm.is_on_topic(retrieval_query, settings) else "off_topic"
         return _result(msg(kind), refused=True, retrieved=retrieved, started=started)
-    context_chunks = [h.chunk for h in context]
+    context_chunks = _section_context(q, [h.chunk for h in context])
     context_ids = [c["chunk_id"] for c in context_chunks]
 
     if education_followup:
