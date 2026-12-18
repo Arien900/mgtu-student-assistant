@@ -10,14 +10,93 @@ _CLASS = re.compile(r"\b(?:пар(?:а|ы|у|е|ой|ам|ах)?|заняти\w*
 _PERSONAL = re.compile(r"\b(?:у меня|у нас|мо(?:й|я|е|ю|и|их|ей|его|ему|им|ем|ими)|наш(?:а|и|ей|его|у|ем|их)?|групп\w*)\b")
 _PAYMENT = re.compile(r"\b(?:стипенди\w*|стипух\w*|стип[ауые]|выплат\w*)\b")
 _TRANSFER = re.compile(r"\b(?:прид[еу]т|пришл\w*|поступ\w*|зачисл\w*|упад[еу]т|перевед\w*)\b")
-_LINK = re.compile(r"(?i)\b(?:https?://|www\.)[^\s<>«»\[\]]+")
+_PRIVATE_PHONE = re.compile(
+    r"\b(?:личн\w*|домашн\w*)\s+(?:телефон\w*|номер\w*\s+(?:мобильного\s+)?телефона)\b"
+)
+# График подразделения не подтверждает приём в конкретный день.
+_VISIT_TIME = re.compile(r"\b(?:сегодня|завтра|послезавтра|сейчас|щас|прямо теперь|без уточнения|без звонка)\b")
+_OFFICE = re.compile(
+    r"\b(?:центр[аеу]?\s+(?:карьер\w*|единого окна)|деканат\w*|дирекци\w*|"
+    r"приемн\w+\s+комисси\w*|бухгалтери\w*|отдел кадров|профком\w*|библиотек\w*|кабинет\s*№?\s*\d+)\b"
+)
+_VISIT = re.compile(
+    r"\b(?:прийти|приду|приехать|подойти|зайти|попасть|заглянуть|принимают|принимает|"
+    r"примут|примет|ведется прием|открыт[аоы]?|закрыт[аоы]?|работает|работают|будет работать)\b"
+)
+_LINK = re.compile(
+    r"(?i)\b(?:https?://|www\.)[^\s<>«»\[\]]+|"
+    r"(?<![\w@.-])(?:[a-z0-9-]+\.)+(?:ru|su|рф|edu|com|org|net)\b"
+    r"(?:[/?#][^\s<>«»\[\]]*)?"
+)
 _CITE = re.compile(r"\[([0-9]+)\]")
+_LIST_NUMBER = re.compile(r"(?m)^\s*[0-9]+[.)]\s+")
+_NUMBER = re.compile(r"[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+(?![0-9])|[0-9]+")
+_NAMED_QUOTE = re.compile(
+    r'(?i)\b(?:называ(?:ется|ются|лся|лась|лось|лись)|под\s+названием)\s+(?:«([^»]+)»|"([^"]+)")'
+)
+_SCHOLARSHIP_KIND = re.compile(r"\b(академическ|социальн)\w*\s+(?:стипенди|стипух|стип[ау])\w*")
+_SCHOLARSHIP_AMOUNTS = re.compile(
+    r"\bгосударственной\s+(академическ|социальн)ой\s+стипендии:\s*"
+    r"([0-9][0-9 \u00a0\u202f]*)\s+рублей\s+для\s+высшего\s+образования\s+и\s+"
+    r"([0-9][0-9 \u00a0\u202f]*)\s+рублей\s+для\s+среднего\s+профессионального\s+образования",
+    re.IGNORECASE,
+)
 
 
-def live_data_limit(question: str, chunks: list[dict[str, Any]]) -> str | None:
-    """У снимка базы нет доступа к расписанию группы или банковским операциям."""
+def _numbers(text: str) -> set[str]:
+    # 3 078 и 3078 — одна сумма. Нумерацию списка и ссылки отдельно проверяем.
+    text = _LIST_NUMBER.sub("", _LINK.sub("", _CITE.sub("", text)))
+    return {re.sub(r"\s+", "", part).lstrip("0") or "0" for part in _NUMBER.findall(text)}
+
+
+def _links(text: str) -> set[str]:
+    # Модель иногда пишет URL без схемы. Сравниваем адрес и путь, включая параметры.
+    return {
+        re.sub(r"(?i)^https?://", "", link).rstrip(".,;:!?)]").rstrip("/")
+        for link in _LINK.findall(text)
+    }
+
+
+def _literal(text: str) -> str:
+    return " ".join(text.casefold().replace("ё", "е").split())
+
+
+def scholarship_amount(question: str, chunks: list[dict[str, Any]]) -> tuple[str, dict[str, Any]] | None:
+    """Выбрать подписанную сумму из пар ВО/СПО для уточнения в диалоге."""
+    q = question.casefold()
+    kind = _SCHOLARSHIP_KIND.search(q)
+    level = re.search(r"\b(ВО|СПО)\b", question)
+    if not kind or not level or not re.search(r"\b(?:размер|сумм\w*|сколько)\b", q):
+        return None
+    if re.search(r"\b(?:повышен\w*|аспиран\w*|выплат\w*|курс\w*|или|и|вместо|при|если|без)\b", q):
+        return None
+    column = 2 if level[1] == "ВО" else 3
+    amounts: dict[str, dict[str, Any]] = {}
+    for chunk in chunks:
+        for match in _SCHOLARSHIP_AMOUNTS.finditer(chunk["text"]):
+            if match[1].casefold() == kind[1]:
+                amount = "".join(match[column].split())
+                amounts.setdefault(amount, chunk)
+    if len(amounts) != 1:
+        return None
+    (amount, source), = amounts.items()
+    formatted = f"{int(amount):,}".replace(",", " ")
+    name = "академической" if kind[1] == "академическ" else "социальной"
+    return f"Размер государственной {name} стипендии для {level[1]} составляет {formatted} руб.", source
+
+
+def live_data_limit(question: str, chunks: list[dict[str, Any]] | None = None) -> str | None:
+    """Границы статической базы. Проверку сведений о заменах делаем только с контекстом."""
     q = question.casefold().replace("ё", "е")
-    if _CLASS.search(q) and _CHANGE.search(q):
+    if _PRIVATE_PHONE.search(q):
+        return ("В моей базе нет личных телефонов. Для связи с сотрудником проверьте "
+                "служебные контакты его подразделения на официальном сайте МГТУ.")
+    if (_VISIT_TIME.search(q) and _OFFICE.search(q) and _VISIT.search(q)
+            and not re.search(r"\b(?:по графику|по расписанию|по опубликованному графику|обычно)\b", q)):
+        return ("Не могу подтвердить, что вас примут в указанное время. "
+                "Перед поездкой уточните кабинет и часы приёма у сотрудников подразделения "
+                "по контактам на официальном сайте МГТУ.")
+    if chunks is not None and _CLASS.search(q) and _CHANGE.search(q):
         if not any(_CLASS.search(s) and _CHANGE.search(s)
                    for c in chunks for s in [c["text"].casefold().replace("ё", "е")]):
             return ("В моей базе нет подтверждённых сведений о заменах и переносах занятий. "
@@ -37,16 +116,24 @@ def live_data_limit(question: str, chunks: list[dict[str, Any]]) -> str | None:
 
 
 def valid_references(text: str, chunks: list[dict[str, Any]]) -> bool:
-    """Отклонить выдуманные URL, нулевые и выходящие за пределы контекста ссылки."""
+    """Проверить индексы, URL, цифры и явно заявленные названия в кавычках."""
     refs = _CITE.findall(text)
     if any(len(n) > 2 or not 1 <= int(n) <= len(chunks) for n in refs):
         return False
-    links = {link.rstrip(".,;:!?)]") for link in _LINK.findall(text)}
-    if not links:
+    links = _links(text)
+    numbers = _numbers(text)
+    names = {_literal(angular or straight) for angular, straight in _NAMED_QUOTE.findall(text)}
+    if not links and not numbers and not names:
         return True
-    evidence = set()
+    evidence_links: set[str] = set()
+    evidence_numbers: set[str] = set()
+    evidence_text: list[str] = []
     for ref in refs:
         c = chunks[int(ref) - 1]
-        evidence.add(c.get("source_url", ""))
-        evidence.update(link.rstrip(".,;:!?)]") for link in _LINK.findall(c["text"]))
-    return links <= evidence
+        title = c.get("title") or ""
+        evidence_links.update(_links(c.get("source_url") or ""))
+        evidence_links.update(_links(c["text"]))
+        evidence_numbers.update(_numbers(" ".join((c["text"], title, c.get("updated_date") or ""))))
+        evidence_text.extend((_literal(title), _literal(c["text"])))
+    return (links <= evidence_links and numbers <= evidence_numbers
+            and all(any(name in passage for passage in evidence_text) for name in names))

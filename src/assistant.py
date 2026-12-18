@@ -24,7 +24,7 @@ from src import feedback
 from src import llm, retriever
 from src.config import settings
 from src.messages import msg
-from src.grounding import live_data_limit, valid_references
+from src.grounding import live_data_limit, scholarship_amount, valid_references
 
 _GREETING_RE = re.compile(
     r"^\s*(начать|старт|start|привет\w*|здравствуй\w*|добрый\s+(день|вечер)|доброе\s+утро|hi|hello)[\s!.)]*$",
@@ -33,29 +33,58 @@ _GREETING_RE = re.compile(
 
 
 
-# Однословные общие запросы не дают достаточного намерения для ответа.
-# Поиск перед этим всё равно выполняется, чтобы сохранить retrieval-метрики.
-_AMBIGUOUS_SHORT_REPLIES = {
-    "портал": (
-        "Уточните, пожалуйста, что именно вас интересует: адрес образовательного портала, "
-        "доступ к нему, электронная зачётная книжка и журнал или ЭБС Znanium?"
-    ),
-    "перевод": (
-        "Уточните, пожалуйста, какой перевод вы имеете в виду: с платного обучения на бюджет "
-        "или на другую специальность внутри университета?"
-    ),
-}
+# Для общего запроса без уточняющих признаков предлагаем направления справки.
+# Если студент назвал предмет, уровень, подразделение или другую деталь, решает поиск.
+_GENERAL_QUERY_WORDS = frozenset(
+    "а мне пожалуйста скажите подскажите хочу нужна нужен нужно можно где как какой какая какое какие "
+    "что сколько найти посмотреть смотреть глянуть узнать взять получить оформить есть покажите расскажите про о".split()
+)
+_CLARIFICATION_OPTIONS = (
+    (r"портал(?:а|е)?",
+     "что именно вас интересует: адрес образовательного портала, доступ к нему, электронная зачётная книжка и журнал или ЭБС Znanium"),
+    (r"перевод(?:а|е)?",
+     "какой перевод вы имеете в виду: с платного обучения на бюджет или на другую специальность внутри университета"),
+    (r"расписани[еяю]", "вам нужно расписание занятий или экзаменов"),
+    (r"(?:стипенди[яию]|стипух[аиу]|стип[ау])", "вас интересует академическая, социальная или повышенная стипендия"),
+    (r"(?:социальн\w*\s+стипенди\w*|стипенди\w*\s+социальн\w*)",
+     "вам нужен размер социальной стипендии для ВО или СПО, условия назначения или порядок подачи заявления"),
+    (r"справк[аиу]", "вам нужна справка об обучении, о доходах или об оплате для ФНС"),
+    (r"практик[аиу]", "вас интересует выбор места для практики, порядок оформления или документы"),
+    (r"корпус(?:а|е|ов)?", "вам нужна схема корпусов, адрес подразделения или корпус по шифру аудитории"),
+    (r"(?:общежити[еяю]|общаг[аиу])", "вам нужен адрес общежития, порядок заселения или стоимость проживания"),
+)
 _TRANSLATION_REQUEST_RE = re.compile(
     r"\b(?:переведи(?:те)?|перевести)\b.*\b(?:на\s+англ(?:ийский)?|на\s+другой\s+язык)\b",
+    re.IGNORECASE,
+)
+_EDUCATION_LEVEL_RE = re.compile(
+    r"\b(?:(?-i:ВО|СПО)|высш\w+\s+образовани\w*|средн\w+\s+профессиональн\w+\s+образовани\w*|"
+    r"многопрофильн\w+\s+колледж\w*|бакалавриат\w*|специалитет\w*)\b",
+    re.IGNORECASE,
+)
+_EDUCATION_FOLLOWUP_RE = re.compile(
+    r"^(?:а\s+)?(?:для\s+)?(?:студент\w*\s+)?"
+    r"(?:(?P<college>спо|колледж\w*|многопрофильн\w*\s+колледж\w*|"
+    r"средн\w+\s+профессиональн\w+\s+образовани\w*)|во|высш\w+\s+образовани\w*)[\s?.!]*$",
     re.IGNORECASE,
 )
 
 
 def _ambiguous_short_reply(question: str) -> str | None:
-    words = re.findall(r"[A-Za-zА-Яа-яЁё0-9-]+", question.lower())
-    if len(words) != 1:
+    words = re.findall(r"[a-zа-я0-9-]+", question.casefold().replace("ё", "е"))
+    topic = " ".join(word for word in words if word not in _GENERAL_QUERY_WORDS)
+    for pattern, options in _CLARIFICATION_OPTIONS:
+        if re.fullmatch(pattern, topic):
+            return f"Уточните, пожалуйста, {options}?"
+    return None
+
+
+def _resolve_education_followup(question: str, previous: str) -> str | None:
+    """Если уточнён только уровень, сохранить предмет и тип вопроса."""
+    followup = _EDUCATION_FOLLOWUP_RE.fullmatch(question)
+    if not followup or len(_EDUCATION_LEVEL_RE.findall(previous)) != 1:
         return None
-    return _AMBIGUOUS_SHORT_REPLIES.get(words[0])
+    return _EDUCATION_LEVEL_RE.sub("СПО" if followup["college"] else "ВО", previous)
 
 
 def _source(chunk: dict[str, Any]) -> dict[str, str]:
@@ -138,12 +167,35 @@ def _rewrite(q: str) -> str | None:
     return text if text and text.lower() != q.lower() else None
 
 
+_NAMED_SECTION = re.compile(
+    r'\b(?:в разделе|на странице|в документе)\s+(?:«([^»]+)»|"([^"]+)"|“([^”]+)”)',
+    re.IGNORECASE,
+)
+
+
+def _section_context(question: str, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Для явно названного источника читаем прошедшие порог части по порядку."""
+    match = _NAMED_SECTION.search(question)
+    if not match or re.search(r'[«“"]', _NAMED_SECTION.sub("", question, count=1)):
+        return chunks
+    title = next(value for value in match.groups() if value).strip().casefold()
+    selected = [c for c in chunks if (c.get("title") or "").strip().casefold() == title]
+    if not selected or selected[0] is not chunks[0]:
+        return chunks
+    doc = selected[0].get("doc_id")
+    if not doc or any(c.get("doc_id") != doc for c in selected):
+        return chunks
+    # В базе последний компонент chunk_id — порядковый номер внутри документа.
+    return sorted(selected, key=lambda c: c["chunk_id"].rsplit("-", 1)[-1].zfill(10))
+
+
 def _rag(
     q: str,
     started: float,
     *,
     history: list[dict[str, str]] | None = None,
     search_query: str | None = None,
+    education_followup: bool = False,
     avoid_answer: str | None = None,
     extra_k: int = 0,
 ) -> dict[str, Any]:
@@ -153,20 +205,27 @@ def _rag(
     try:
         index = retriever.get_index(settings)
         hits = index.search(retrieval_query, top_k, settings)
-        clarification = _ambiguous_short_reply(q)
+        clarification = _ambiguous_short_reply(retrieval_query)
         if clarification:
             retrieved = [h.as_retrieved() for h in hits]
             return _result(clarification, retrieved=retrieved, started=started)
-        rewritten = None
-        if hits and hits[0].score < settings.query_rewrite_below:
-            # Разговорный вопрос: просим модель переписать его литературно и ищем ещё раз.
-            candidate = _rewrite(retrieval_query)
-            if candidate:
-                again = index.search(candidate, top_k, settings)
-                if again and again[0].score > hits[0].score:
-                    hits, rewritten = again, candidate
     except retriever.RetrievalError as exc:
         return _result(msg("error"), error=f"RetrievalError: {exc}", started=started)
+    limit = live_data_limit(q) or live_data_limit(retrieval_query)
+    if limit:
+        return _result(limit, refused=True, retrieved=[h.as_retrieved() for h in hits], started=started)
+
+    rewritten = None
+    if hits and hits[0].score < settings.query_rewrite_below:
+        # Не отбрасываем исходную выдачу, если дополнительный поиск не удался.
+        candidate = _rewrite(retrieval_query)
+        if candidate:
+            try:
+                again = index.search(candidate, top_k, settings)
+            except retriever.RetrievalError:
+                again = []
+            if again and again[0].score > hits[0].score:
+                hits, rewritten = again, candidate
     retrieved = [h.as_retrieved() for h in hits]
 
     # --- порог: отказ без генерации ответа ---
@@ -181,12 +240,23 @@ def _rag(
         # показать: «нет данных» или «я про учёбу в МГТУ». Для метрик оба случая - refused=true.
         kind = "no_data" if llm.is_on_topic(retrieval_query, settings) else "off_topic"
         return _result(msg(kind), refused=True, retrieved=retrieved, started=started)
-    context_chunks = [h.chunk for h in context]
+    context_chunks = _section_context(q, [h.chunk for h in context])
     context_ids = [c["chunk_id"] for c in context_chunks]
+
+    if education_followup:
+        amount = scholarship_amount(q, context_chunks)
+        if amount:
+            text, chunk = amount
+            return _result(
+                text, sources=[_source(chunk)], retrieved=retrieved,
+                context_chunk_ids=[chunk["chunk_id"]], started=started,
+            )
 
     # --- генерация ---
     try:
-        messages = llm.build_messages(q, context_chunks, rewritten, history=history, avoid_answer=avoid_answer)
+        messages = llm.build_messages(
+            q, context_chunks, rewritten or search_query, history=history, avoid_answer=avoid_answer,
+        )
         raw = llm.chat(messages, settings)
         if _garbled(raw):
             # Qwen изредка смешивает алфавиты внутри слова («специaleducationalного»): одна повторная попытка
@@ -248,6 +318,7 @@ def _answer_internal(
     *,
     history: list[dict[str, str]] | None = None,
     search_query: str | None = None,
+    resolved_question: str | None = None,
     avoid_answer: str | None = None,
     extra_k: int = 0,
     started: float | None = None,
@@ -265,7 +336,8 @@ def _answer_internal(
         elif _TRANSLATION_REQUEST_RE.search(q):
             result = _result(msg("unsupported_task"), refused=True, started=started)
         else:
-            result = _rag(q, started, history=history, search_query=search_query,
+            result = _rag(resolved_question or q, started, history=None if resolved_question else history,
+                          search_query=search_query, education_followup=resolved_question is not None,
                           avoid_answer=avoid_answer, extra_k=extra_k)
     except Exception as exc:
         result = _result(msg("error"), error=f"{type(exc).__name__}: {exc}", started=started)
@@ -296,7 +368,7 @@ def _cache_key(q: str) -> tuple[str, str, str, str]:
 
 def _answer_version() -> str:
     """Версия «база + модель»: закреплённый 👍 ответ действует, только пока она не сменилась."""
-    return f"standalone-v3|{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
+    return f"standalone-v6|{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
 
 
 def _cache_drop(q: str) -> None:
@@ -342,6 +414,10 @@ def answer_dialogue(question: str, history: list[dict[str, str]]) -> dict[str, A
     # даже при сбое resolve_followup или неизменном поисковом запросе.
     previous = [m.get("content", "") for m in history if m.get("role") == "user"]
     if history and (not previous or any(not _GREETING_RE.match(t) and t != q for t in previous)):
+        if previous:
+            resolved = _resolve_education_followup(q, previous[-1])
+            if resolved:
+                return _answer_internal(q, history=history, resolved_question=resolved, started=started)
         try:
             search_query = llm.resolve_followup(q, history, settings)
         except Exception:

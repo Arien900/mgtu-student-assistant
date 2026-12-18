@@ -182,6 +182,8 @@ def guess_error_cause(row: dict[str, str], meta_q: dict[str, Any] | None, k: int
             return f"фрагмент не найден в top-{k} (есть в retrieved на месте {deeper})"
         return "фрагмент не найден"
     if refused is True:
+        if meta_q and expected.intersection(meta_q.get("context_chunk_ids") or []):
+            return f"ложный отказ модели (нужный фрагмент на месте {found_pos} и был в контексте)"
         return f"порог слишком жёсткий? (нужный фрагмент на месте {found_pos}, но бот отказал)"
     if meta_q is None:
         return f"нужный фрагмент найден (место {found_pos}); без метаданных .json не видно, ушёл ли он в LLM"
