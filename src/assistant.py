@@ -296,7 +296,7 @@ def _cache_key(q: str) -> tuple[str, str, str, str]:
 
 def _answer_version() -> str:
     """Версия «база + модель»: закреплённый 👍 ответ действует, только пока она не сменилась."""
-    return f"standalone-v3|{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
+    return f"standalone-v4|{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
 
 
 def _cache_drop(q: str) -> None:

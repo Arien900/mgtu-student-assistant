@@ -101,3 +101,30 @@ def test_schedule_word_boundaries():
     assert live_data_limit("Когда можно посмотреть расписание?", []) is None
     assert live_data_limit("Когда можно прийти на занятие?", []) is None
     assert live_data_limit("Есть список замен пар?", [])
+
+
+@pytest.mark.parametrize("question", [
+    "В какой кабинет Центра карьеры мне точно можно прийти сегодня без уточнения?",
+    "Работает ли сейчас Центр единого окна?",
+    "Завтра меня примут в деканате?",
+    "Можно сейчас зайти в бухгалтерию?",
+])
+def test_visit_requires_live_confirmation(question, fake_ollama):
+    fake_ollama.reply = "Вас точно примут в аудитории 136 [1]."
+    result = assistant.answer(question)
+    assert result["refused"] and not result["error"]
+    assert "уточните кабинет" in result["answer"] and "136" not in result["answer"]
+    assert not result["sources"] and not result["context_chunk_ids"]
+    assert not fake_ollama.answer_calls
+
+
+@pytest.mark.parametrize("question", [
+    "Как работает Центр карьеры по будням?",
+    "В каком кабинете находится Центр единого окна?",
+    "До скольки сегодня работает библиотека по графику?",
+    "Как зайти в личный кабинет сегодня?",
+    "Работает ли сейчас образовательный портал?",
+    "Где посмотреть контакты деканата?",
+])
+def test_published_hours_and_online_access_remain_searchable(question):
+    assert live_data_limit(question, []) is None
