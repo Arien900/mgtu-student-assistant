@@ -190,7 +190,7 @@ def _rag(
         raw = llm.chat(messages, settings)
         if _garbled(raw):
             # Qwen изредка смешивает алфавиты внутри слова («специaleducationalного»): одна повторная попытка
-            # с нулевой температурой; если не помогло, оставляем ответ как есть.
+            # с нулевой температурой. Повторный дефект обрабатываем ниже.
             retry = llm.chat(messages, settings, temperature=0.0)
             if not _garbled(retry):
                 raw = retry
@@ -213,10 +213,11 @@ def _rag(
         # связанные сведения («где посмотреть»), показываем их вместе со ссылкой прямо в тексте.
         text = msg("no_data")
         hint = llm.strip_citations(rest)
-        if hint and valid_references(rest, context_chunks):
-            text = hint
+        if hint and not _garbled(hint) and valid_references(rest, context_chunks):
             links = [_source(context_chunks[n - 1]) for n in llm.cited_numbers(rest, len(context_chunks))]
             if links:
+                # Маркер скрыт от пользователя. Подсказка не должна выглядеть полным ответом.
+                text = hint if llm.classify(hint) == "no_data" else f"{text}\n\n{hint}"
                 lines = [f"• {s['title']} {s['url']}".rstrip() for s in _unique_by_url(links)]
                 text += "\n\n" + msg("see_also") + "\n" + "\n".join(lines)
         return _result(text, refused=True, retrieved=retrieved, context_chunk_ids=context_ids, started=started)
@@ -295,7 +296,7 @@ def _cache_key(q: str) -> tuple[str, str, str, str]:
 
 def _answer_version() -> str:
     """Версия «база + модель»: закреплённый 👍 ответ действует, только пока она не сменилась."""
-    return f"standalone-v2|{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
+    return f"standalone-v3|{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
 
 
 def _cache_drop(q: str) -> None:

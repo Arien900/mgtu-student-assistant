@@ -349,7 +349,7 @@ def test_explicit_natural_language_no_data_sets_refused(natural_answer, fake_oll
     assert res["refused"] is True
     assert res["error"] is None
     assert res["sources"] == []
-    assert natural_answer in res["answer"]
+    assert res["answer"] == msg("no_data")  # в реплике нет ссылки на контекст
 
 
 def test_natural_no_data_classifier_does_not_match_unrelated_negation():

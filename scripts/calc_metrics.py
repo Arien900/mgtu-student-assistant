@@ -29,7 +29,8 @@ import csv
 import io
 import json
 import sys
-from statistics import median
+from statistics import median, mean
+from math import ceil
 from pathlib import Path
 from typing import Any
 
@@ -126,6 +127,9 @@ def label_rate(
         # но не включаем их в метрику правильных/ложных отказов.
         if field == "refusal_ok" and norm(row.get("category")) == "ambiguous":
             continue
+        if (field == "refusal_ok" and norm(row.get("category")) == "insufficient_or_conflict"
+                and parse_bool(row.get("refused")) is False and norm(row.get("notes")).startswith("conflict:")):
+            continue
         if require_answered and parse_bool(row.get("refused")) is not False:
             continue
         sample += 1
@@ -192,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("results", type=Path, help="benchmark/results_<версия>_<дата>.csv")
     parser.add_argument("--meta", type=Path, default=None, help="файл метаданных .json (по умолчанию рядом с CSV)")
     parser.add_argument("--k", type=int, default=None, help="k для HitRate/MRR (по умолчанию TOP_K из метаданных, иначе 5)")
+    parser.add_argument("--final", action="store_true", help="проверить полный прогон и разметку")
     args = parser.parse_args(argv)
 
     if not args.results.is_file():
@@ -207,6 +212,31 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
     meta, meta_path = load_meta(args.results, args.meta)
+    if (meta_path.exists() or args.meta) and not isinstance(meta, dict):
+        print("Повреждён JSON прогона", file=sys.stderr)
+        return 1
+    if meta and (not isinstance(meta.get("questions", []), list)
+                 or not all(isinstance(q, dict) for q in meta.get("questions", []))):
+        print("Некорректный список вопросов JSON", file=sys.stderr)
+        return 1
+    if meta and "results_sha256" in meta:
+        if __name__ != "__main__" or __package__:
+            from scripts.result_pair import verify_pair, check_final
+        else:
+            from result_pair import verify_pair, check_final
+        try:
+            if args.final:
+                check_final(rows, meta)
+            else:
+                verify_pair(rows, meta)
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+    else:
+        if args.final:
+            print("Для --final нужна исходная пара нового формата.", file=sys.stderr)
+            return 1
+        print("Предварительный расчёт. Связь CSV и JSON не подтверждена.")
     meta_by_id: dict[str, dict[str, Any]] = {}
     if meta:
         meta_by_id = {str(q.get("id")): q for q in meta.get("questions", [])}
@@ -234,10 +264,13 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"Метаданные прогона не найдены ({meta_path.name}): kb_version, TOP_K, порог, модель и коммит неизвестны")
     print(f"k = {k}")
+    if meta and meta.get("hardware"):
+        print("Конфигурация ПК", meta["hardware"])
     latencies = [q["latency_ms"] / 1000 for q in meta_by_id.values()
                  if not q.get("error") and isinstance(q.get("latency_ms"), (float, int))]
     if latencies:
         print(f"Время успешных ответов (n={len(latencies)}), с: медиана {median(latencies):.2f}, "
+              f"среднее {mean(latencies):.2f}, p95 {sorted(latencies)[ceil(len(latencies) * .95) - 1]:.2f}, "
               f"максимум {max(latencies):.2f}")
     if failed_ids:
         print(f"Технические сбои answer() (в метрики не входят): {len(failed_ids)} - {', '.join(sorted(failed_ids))}")
@@ -296,17 +329,17 @@ def main(argv: list[str] | None = None) -> int:
             print("  нет прогнанных сценариев выборки")
 
     print()
-    print("Отказы по флагу refused из прогона:")
+    print("Флаг refused показывает частоту отказов. Качество оценивает эксперт по refusal_ok.")
     rf = refusal_by_flag(rows, failed_ids)
     a, b, total = rf["no"]
-    print(f"  правильные отказы (in_kb=no, refused=true): {fmt_ratio(a, b)}  [всего in_kb=no: {total}]")
+    print(f"  отказы по флагу (in_kb=no, refused=true): {fmt_ratio(a, b)}  [всего in_kb=no: {total}]")
     a, b, total = rf["yes"]
-    print(f"  ложные отказы     (in_kb=yes, refused=true): {fmt_ratio(a, b)}  [всего in_kb=yes: {total}]")
+    print(f"  отказы по флагу (in_kb=yes, refused=true): {fmt_ratio(a, b)}  [всего in_kb=yes: {total}]")
 
     print()
     print("Качество ответа по разметке QA (§9 методики):")
 
-    qa_rows = [r for r in rows if r.get("id") not in failed_ids]
+    qa_rows = [r for r in rows if r.get("id") not in failed_ids and row_was_run(r)]
 
     def show(title: str, res: tuple[int, int, int]) -> None:
         num, den, sample = res

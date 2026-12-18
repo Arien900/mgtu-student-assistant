@@ -46,6 +46,12 @@ def main(argv=None) -> int:
         if not meta["kb_unchanged"] or not meta["scenarios_unchanged"] or meta["kb_version_from_answer"] != [meta["kb_version"]]:
             print("Входные данные изменились или версии базы не совпали. Повторите прогон.")
             return 2
+        from scripts import review
+        try:
+            review.save(csv_path)
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            print(f"Не удалось создать HTML для сверки. Проверьте пару CSV и JSON. {exc}")
+            return 2
         code = calc_metrics.main([str(csv_path)])
         print("Разметьте correct, faithful, hallucination и refusal_ok на копии пары CSV и JSON.")
         return 2 if meta["errors_count"] else code

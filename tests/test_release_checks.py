@@ -160,8 +160,11 @@ def test_full_check_calculates_its_own_result_without_vk(monkeypatch, tmp_path):
     meta = dict(kb_unchanged=True, scenarios_unchanged=True, kb_version_from_answer=["v0.2"],
                 kb_version="v0.2", errors_count=0)
     monkeypatch.setattr(run_benchmark, "run", Mock(return_value=(path, path.with_suffix(".json"), meta)))
+    from scripts import review
+    monkeypatch.setattr(review, "save", Mock())
     metrics = Mock(return_value=0)
     monkeypatch.setattr(calc_metrics, "main", metrics)
     assert release_check.main(["--full"]) == 0
     assert "--no-vk" in steps.call_args.args[0]
     metrics.assert_called_once_with([str(path)])
+    review.save.assert_called_once_with(path)
