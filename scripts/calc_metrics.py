@@ -29,6 +29,7 @@ import csv
 import io
 import json
 import sys
+from statistics import median
 from pathlib import Path
 from typing import Any
 
@@ -218,6 +219,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         k = 5
 
+    if k < 1 or (meta and isinstance(meta.get("top_k"), int) and k > meta["top_k"]):
+        print("k должно быть положительным и не больше TOP_K прогона", file=sys.stderr)
+        return 1
     print(f"Файл результатов: {args.results}  строк: {len(rows)}")
     if meta:
         dirty = "  (есть незакоммиченные изменения)" if meta.get("git_dirty") else ""
@@ -230,6 +234,11 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"Метаданные прогона не найдены ({meta_path.name}): kb_version, TOP_K, порог, модель и коммит неизвестны")
     print(f"k = {k}")
+    latencies = [q["latency_ms"] / 1000 for q in meta_by_id.values()
+                 if not q.get("error") and isinstance(q.get("latency_ms"), (float, int))]
+    if latencies:
+        print(f"Время успешных ответов (n={len(latencies)}), с: медиана {median(latencies):.2f}, "
+              f"максимум {max(latencies):.2f}")
     if failed_ids:
         print(f"Технические сбои answer() (в метрики не входят): {len(failed_ids)} - {', '.join(sorted(failed_ids))}")
 
@@ -297,23 +306,25 @@ def main(argv: list[str] | None = None) -> int:
     print()
     print("Качество ответа по разметке QA (§9 методики):")
 
+    qa_rows = [r for r in rows if r.get("id") not in failed_ids]
+
     def show(title: str, res: tuple[int, int, int]) -> None:
         num, den, sample = res
         tail = f"  [размечено {den} из {sample}]" if den != sample else ""
         print(f"  {title}: {fmt_ratio(num, den)}{tail}")
 
-    show("correct (in_kb=yes)                  ", label_rate(rows, "correct", in_kb="yes"))
-    show("faithful (in_kb=yes, refused=false)  ", label_rate(rows, "faithful", in_kb="yes", require_answered=True))
-    show("hallucination (in_kb=yes)            ", label_rate(rows, "hallucination", in_kb="yes"))
-    show("hallucination (in_kb=no)             ", label_rate(rows, "hallucination", in_kb="no"))
-    show("refusal_ok=yes (in_kb=no, прав. отказ)", label_rate(rows, "refusal_ok", in_kb="no"))
-    show("refusal_ok=yes (in_kb=yes)           ", label_rate(rows, "refusal_ok", in_kb="yes"))
-    show("refusal_ok=no  (in_kb=yes, ложн. отказ)", label_rate(rows, "refusal_ok", in_kb="yes", positive="no"))
+    show("correct (in_kb=yes)                  ", label_rate(qa_rows, "correct", in_kb="yes"))
+    show("faithful (in_kb=yes, refused=false)  ", label_rate(qa_rows, "faithful", in_kb="yes", require_answered=True))
+    show("hallucination (in_kb=yes)            ", label_rate(qa_rows, "hallucination", in_kb="yes"))
+    show("hallucination (in_kb=no)             ", label_rate(qa_rows, "hallucination", in_kb="no"))
+    show("refusal_ok=yes (in_kb=no, прав. отказ)", label_rate(qa_rows, "refusal_ok", in_kb="no"))
+    show("refusal_ok=yes (in_kb=yes)           ", label_rate(qa_rows, "refusal_ok", in_kb="yes"))
+    show("refusal_ok=no  (in_kb=yes, ложн. отказ)", label_rate(qa_rows, "refusal_ok", in_kb="yes", positive="no"))
 
     print()
     print("Разбор ошибок: in_kb=yes и correct=no (сначала ошибки, потом числа):")
-    bad = [r for r in rows if norm(r.get("in_kb")) == "yes" and norm(r.get("correct")) == "no"]
-    labeled_correct = sum(1 for r in rows if norm(r.get("in_kb")) == "yes" and norm(r.get("correct")) in ("yes", "no"))
+    bad = [r for r in qa_rows if norm(r.get("in_kb")) == "yes" and norm(r.get("correct")) == "no"]
+    labeled_correct = sum(1 for r in qa_rows if norm(r.get("in_kb")) == "yes" and norm(r.get("correct")) in ("yes", "no"))
     if not labeled_correct:
         print("  разметка correct ещё не заполнена")
     elif not bad:

@@ -1,0 +1,52 @@
+"""Проверки, не требующие ещё одного запроса к языковой модели."""
+from __future__ import annotations
+
+import re
+from typing import Any
+
+# Обычное расписание и расписание звонков не подтверждают изменения занятий.
+_CHANGE = re.compile(r"\b(?:замен[аыеуой]|заменам\w*|перенос\w*|перенес\w*|отмен\w*|изменени\w*)\b")
+_CLASS = re.compile(r"\b(?:пар(?:а|ы|у|е|ой|ам|ах)?|заняти\w*|лекци\w*|расписани\w*|урок\w*)\b")
+_PERSONAL = re.compile(r"\b(?:у меня|у нас|мо[еияю]\w*|нашей|наша|наши|групп\w*)\b")
+_PAYMENT = re.compile(r"\b(?:стипенди\w*|стипух\w*|стип[ауые]|выплат\w*)\b")
+_TRANSFER = re.compile(r"\b(?:прид[еу]т|пришл\w*|поступ\w*|зачисл\w*|упад[еу]т|перевед\w*)\b")
+_LINK = re.compile(r"(?i)\b(?:https?://|www\.)[^\s<>«»\[\]]+")
+_CITE = re.compile(r"\[([0-9]+)\]")
+
+
+def live_data_limit(question: str, chunks: list[dict[str, Any]]) -> str | None:
+    """У снимка базы нет доступа к расписанию группы или банковским операциям."""
+    q = question.casefold().replace("ё", "е")
+    if _CLASS.search(q) and _CHANGE.search(q):
+        if not any(_CLASS.search(s) and _CHANGE.search(s)
+                   for c in chunks for s in [c["text"].casefold().replace("ё", "е")]):
+            return ("В моей базе нет подтверждённых сведений о заменах и переносах занятий. "
+                    "Уточните изменения в дирекции института или деканате.")
+    if (_CLASS.search(q) or re.search(r"\bэкзамен\w*", q)) and _PERSONAL.search(q):
+        if re.search(r"\b(?:во сколько|когда|сколько пар|какие пары|какая пара|какой парой)\b", q) and not re.search(
+            r"\b(?:где|посмотреть|узнать|смотреть|проверить|найти)\b", q
+        ):
+            return ("Я не вижу ваше индивидуальное расписание. Точное время занятия или экзамена "
+                    "проверьте в расписании своей группы.")
+    if _PAYMENT.search(q) and _TRANSFER.search(q) and re.search(
+        r"\b(?:когда|сегодня|завтра|в этом месяце|за этот месяц|мне|моя|мою|почему|какого числа)\b", q
+    ):
+        return ("У меня нет доступа к данным о зачислении конкретной выплаты. "
+                "Дату поступления денег на вашу карту подтвердить не могу.")
+    return None
+
+
+def valid_references(text: str, chunks: list[dict[str, Any]]) -> bool:
+    """Отклонить выдуманные URL, нулевые и выходящие за пределы контекста ссылки."""
+    refs = _CITE.findall(text)
+    if any(len(n) > 2 or not 1 <= int(n) <= len(chunks) for n in refs):
+        return False
+    links = {link.rstrip(".,;:!?)]") for link in _LINK.findall(text)}
+    if not links:
+        return True
+    evidence = set()
+    for ref in refs:
+        c = chunks[int(ref) - 1]
+        evidence.add(c.get("source_url", ""))
+        evidence.update(link.rstrip(".,;:!?)]") for link in _LINK.findall(c["text"]))
+    return links <= evidence

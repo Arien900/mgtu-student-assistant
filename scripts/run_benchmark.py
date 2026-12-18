@@ -40,6 +40,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+SMOKE_IDS = {"q003", "q025", "q030", "q038", "q040", "q083", "q085", "q086", "q087", "q089", "q091", "q100"}
 RUN_COLUMNS = ("retrieved_chunk_ids", "bot_answer", "refused")
 
 
@@ -145,7 +146,8 @@ def call_answer(answer_fn, question: str) -> tuple[dict[str, Any], str | None]:
     return result, None
 
 
-def run(scenarios_path: Path, out_dir: Path, answer_fn=None, settings=None) -> tuple[Path, Path, dict[str, Any]]:
+def run(scenarios_path: Path, out_dir: Path, answer_fn=None, settings=None, *, smoke=False, progress=False) -> tuple[Path, Path, dict[str, Any]]:
+    use_real_models = answer_fn is None
     if answer_fn is None or settings is None:
         from src.assistant import answer as default_answer
         from src.config import settings as default_settings
@@ -153,17 +155,34 @@ def run(scenarios_path: Path, out_dir: Path, answer_fn=None, settings=None) -> t
         answer_fn = answer_fn or default_answer
         settings = settings or default_settings
 
+    started_at = datetime.now().astimezone()
+    snapshot = git_info(ROOT)
+    chunks_file = ROOT / "data" / "processed" / "chunks.jsonl"
+    kb_bytes = chunks_file.read_bytes()
+    kb_hash = hashlib.sha256(kb_bytes).hexdigest()
+    if use_real_models and {json.loads(line).get("kb_version") for line in kb_bytes.splitlines() if line.strip()} != {settings.kb_version}:
+        raise ValueError("KB_VERSION в .env не соответствует базе знаний")
     scenarios_hash_before = hashlib.sha256(scenarios_path.read_bytes()).hexdigest()
     fieldnames, rows, lineterminator = read_csv(scenarios_path)
     missing = [c for c in ("id", "question", *RUN_COLUMNS) if c not in fieldnames]
     if missing:
         raise ValueError(f"В {scenarios_path} нет колонок: {', '.join(missing)}")
 
+    if not rows or len({r.get("id") for r in rows if r.get("id")}) != len(rows):
+        raise ValueError("Нужен непустой набор с уникальными идентификаторами")
+    if smoke:
+        rows = [r for r in rows if r["id"] in SMOKE_IDS]
+        if len(rows) != len(SMOKE_IDS) or {r["id"] for r in rows} != SMOKE_IDS:
+            raise ValueError("Для --smoke нужен основной набор из benchmark/scenarios.csv")
+        out_dir = out_dir / "smoke"
+
     per_question: list[dict[str, Any]] = []
     kb_versions_from_answer: set[str] = set()
     errors = 0
 
-    for row in rows:
+    for n, row in enumerate(rows, 1):
+        if progress:
+            print(f"[{n}/{len(rows)}] {row['id']}  {row['question']}", flush=True)
         result, exc_text = call_answer(answer_fn, row.get("question", ""))
         error = exc_text or result.get("error")
         if error:
@@ -174,6 +193,12 @@ def run(scenarios_path: Path, out_dir: Path, answer_fn=None, settings=None) -> t
         row["bot_answer"] = str(result.get("answer") or "")
         # при сбое refused оставляем пустым: технический сбой - не отказ
         row["refused"] = "" if error else bool_to_cell(result.get("refused"))
+        if progress:
+            print(f"  {result.get('latency_ms')} мс, отказ={row['refused']}, ошибка={error or '-'}", flush=True)
+            if smoke:
+                print(row["bot_answer"])
+                print("Источники", [s.get("chunk_id") for s in result.get("sources", [])])
+                print("Критерий", row.get("reference_answer_or_criteria", ""), flush=True)
         if result.get("kb_version"):
             kb_versions_from_answer.add(str(result["kb_version"]))
 
@@ -198,14 +223,23 @@ def run(scenarios_path: Path, out_dir: Path, answer_fn=None, settings=None) -> t
         "results_file": csv_path.name,
         "scenarios_file": str(scenarios_path.relative_to(ROOT)) if scenarios_path.is_relative_to(ROOT) else str(scenarios_path),
         "scenarios_sha256": scenarios_hash_before,
-        "run_started_at": now.isoformat(timespec="seconds"),
+        "run_started_at": started_at.isoformat(timespec="seconds"),
+        "run_finished_at": now.isoformat(timespec="seconds"),
+        "smoke": smoke,
+        "kb_sha256": kb_hash,
+        "kb_unchanged": hashlib.sha256(chunks_file.read_bytes()).hexdigest() == kb_hash,
+        "query_rewrite_below": getattr(settings, "query_rewrite_below", None),
+        "max_chunks_per_doc": getattr(settings, "max_chunks_per_doc", None),
+        "llm_timeout_s": getattr(settings, "llm_timeout_s", None),
+        "llm_num_ctx": getattr(settings, "llm_num_ctx", None),
+        "llm_num_threads": getattr(settings, "llm_num_threads", None),
         "kb_version": settings.kb_version,
         "kb_version_from_answer": sorted(kb_versions_from_answer),
         "top_k": settings.top_k,
         "relevance_threshold": settings.relevance_threshold,
         "llm_model": settings.llm_model,
         "embedding_model": settings.embedding_model,
-        **git_info(ROOT),
+        **snapshot,
         "scenarios_count": len(rows),
         "errors_count": errors,
         "questions": per_question,
@@ -225,6 +259,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="файл сценариев (только чтение)")
     parser.add_argument("--out-dir", type=Path, default=ROOT / "benchmark",
                         help="куда сохранить results_<версия>_<дата>.csv и .json")
+    parser.add_argument("--smoke", action="store_true", help="12 контрольных вопросов с выводом ответов и критериев")
     args = parser.parse_args(argv)
 
     if not args.scenarios.is_file():
@@ -232,7 +267,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        csv_path, json_path, meta = run(args.scenarios.resolve(), args.out_dir.resolve())
+        csv_path, json_path, meta = run(args.scenarios.resolve(), args.out_dir.resolve(),
+                                             smoke=args.smoke, progress=True)
     except (OSError, ValueError) as exc:
         print(f"Прогон не выполнен: {exc}", file=sys.stderr)
         return 1
@@ -255,7 +291,12 @@ def main(argv: list[str] | None = None) -> int:
     print("Файл сценариев не изменён" if meta["scenarios_unchanged"] else "ВНИМАНИЕ: файл сценариев изменился!")
     empty_retrieved = sum(1 for q in meta["questions"] if not q["retrieved"])
     if empty_retrieved == meta["scenarios_count"] and meta["scenarios_count"]:
-        print("retrieved пустой у всех сценариев - похоже, answer() ещё заглушка (поиск не подключён)")
+        print("Поиск не вернул фрагменты. Проверьте ошибки в JSON, Ollama и индекс.")
+    if not meta["kb_unchanged"]:
+        print("ВНИМАНИЕ: база изменилась во время прогона!")
+    if (meta["errors_count"] or not meta["kb_unchanged"] or not meta["scenarios_unchanged"]
+            or meta["kb_version_from_answer"] != [meta["kb_version"]]):
+        return 2
     return 0
 
 

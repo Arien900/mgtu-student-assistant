@@ -43,7 +43,10 @@ def test_set_is_large_unique_and_linked_to_kb():
             assert not ids, r["id"]
         assert all(i in chunks for i in ids), r["id"]
         assert r["expected_doc_id"] == (chunks[ids[0]]["doc_id"] if ids else "")
-    assert not any(r["notes"].endswith(f"from={sid}") for r in rows for sid in gen.SKIP_SCENARIOS)
+    with gen.SCENARIOS.open(encoding="utf-8-sig", newline="") as source:
+        expected = {r["id"] for r in csv.DictReader(source)}
+    assert expected <= {r["notes"].split("from=")[-1] for r in rows}
+    assert gen.build() == rows
 
 
 def test_variants_are_deterministic_and_change_text():
@@ -135,3 +138,44 @@ def test_sample_is_spread_over_set():
     rows = [{"id": str(i)} for i in range(100)]
     picked = run_stress.pick_sample(rows, 10)
     assert [r["id"] for r in picked] == [str(i) for i in range(0, 100, 10)]
+
+
+def test_resume_rejects_changed_input_and_keeps_previous_progress(tmp_path):
+    import pytest
+
+    path = tmp_path / "set.csv"
+    _write_set(path)
+    cfg = _fake_settings()
+
+    def stop(q):
+        if q.endswith("2"):
+            raise KeyboardInterrupt
+        return _fake_answer(q)
+
+    def run(resume):
+        return run_stress.run(path, tmp_path, "full", 0, 0, resume,
+                              answer_fn=stop, settings=cfg, quiet=True)
+
+    with pytest.raises(KeyboardInterrupt):
+        run(False)
+    previous = next(tmp_path.glob("*.partial.jsonl"))
+    saved = previous.read_bytes()
+    cfg.top_k += 1
+    with pytest.raises(ValueError, match="несовместима"):
+        run(True)
+    cfg.top_k -= 1
+    path.write_text(path.read_text(encoding="utf-8").replace("вопрос 1", "вопрос 7"), encoding="utf-8")
+    with pytest.raises(ValueError, match="несовместима"):
+        run(True)
+    with pytest.raises(KeyboardInterrupt):
+        run(False)
+    assert len(list(tmp_path.glob("*.partial.jsonl"))) == 2
+    assert previous.read_bytes() == saved
+
+
+def test_stress_error_is_not_a_retrieval_miss():
+    rows = [{"id": "t", "in_kb": "yes", "expected_chunk_ids": "x", "category": "test"}]
+    summary = run_stress.summarize(rows, {"t": {"error": "timeout", "latency_ms": 30000}}, 5)
+    total = summary["groups"]["всего"]["все вопросы"]
+    assert total["errors"] == 1 and total["yes"] == 0
+    assert not total["lat"] and not summary["misses"]

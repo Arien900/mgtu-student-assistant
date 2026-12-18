@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import csv
 import io
 import json
@@ -94,7 +95,7 @@ def choose_path(out_dir: Path, mode: str, kb_version: str, date_str: str) -> Pat
     safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in kb_version) or "unknown"
     stem = f"results_stress_{mode}_{safe}_{date_str}"
     cand, n = out_dir / f"{stem}.csv", 2
-    while cand.exists() or cand.with_suffix(".json").exists():
+    while any(cand.with_suffix(ext).exists() for ext in (".csv", ".json", ".md", ".partial.jsonl")):
         cand, n = out_dir / f"{stem}_{n}.csv", n + 1
     return cand
 
@@ -104,13 +105,36 @@ def latest_partial(out_dir: Path, mode: str) -> Path | None:
     return parts[-1] if parts else None
 
 
-def load_partial(path: Path) -> dict[str, dict[str, Any]]:
+def fingerprint(set_path: Path, mode: str, settings, sample: int, limit: int) -> dict[str, Any]:
+    """Связать контрольную точку с данными, кодом и настройками без токенов."""
+    config = ("kb_version", "top_k", "max_chunks_per_doc", "relevance_threshold", "query_rewrite_below",
+              "embedding_model", "llm_model", "llm_num_ctx", "llm_num_threads", "llm_timeout_s",
+              "max_question_chars")
+    files = [ROOT / "data/processed/chunks.jsonl", ROOT / "data/slang.csv",
+             Path(getattr(settings, "messages_file", ROOT / "config/messages.yaml")),
+             *sorted((ROOT / "src").glob("*.py")), Path(__file__)]
+    return {
+        "mode": mode, "sample": sample, "limit": limit,
+        "set_sha256": hashlib.sha256(set_path.read_bytes()).hexdigest(),
+        "files": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files},
+        "settings": {key: getattr(settings, key, None) for key in config},
+    }
+
+
+def load_partial(path: Path, signature: dict[str, Any]) -> dict[str, dict[str, Any]]:
     done: dict[str, dict[str, Any]] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
+    lines = path.read_bytes().splitlines()
+    if not lines or json.loads(lines[0]).get("fingerprint") != signature:
+        raise ValueError("Контрольная точка несовместима с этим прогоном. Запустите без --resume.")
+    for i, line in enumerate(lines[1:], 1):
         try:
             item = json.loads(line)
         except ValueError:
-            continue  # последняя строка могла оборваться при аварийной остановке
+            if i != len(lines) - 1:
+                raise
+            # При обрыве записи последнего ответа повторяем только этот вопрос.
+            path.write_bytes(b"\n".join(lines[:i]) + b"\n")
+            break
         done[item["id"]] = item
     return done
 
@@ -144,6 +168,7 @@ def summarize(rows: list[dict[str, str]], per_q: dict[str, dict[str, Any]], k: i
             b["n"] += 1
             if q.get("error"):
                 b["errors"] += 1
+                continue
             if q.get("latency_ms") is not None:
                 b["lat"].append(q["latency_ms"])
             if row.get("in_kb") == "yes":
@@ -159,7 +184,7 @@ def summarize(rows: list[dict[str, str]], per_q: dict[str, dict[str, Any]], k: i
                 if refused is not None and not q.get("error"):
                     b["known_no"] += 1
                     b["refused_no"] += 1 if refused else 0
-        if row.get("in_kb") == "yes" and expected and not rank:
+        if not q.get("error") and row.get("in_kb") == "yes" and expected and not rank:
             misses.append((row["id"], row["question"], ";".join(got[:3])))
     return {"groups": groups, "misses": misses}
 
@@ -215,22 +240,23 @@ def run(set_path: Path, out_dir: Path, mode: str, sample: int, limit: int, resum
     if settings is None:
         from src.config import settings as default_settings
         settings = default_settings
-    if answer_fn is None:
-        if mode == "retrieval":
-            answer_fn = retrieval_answer_fn(settings)
-        else:
-            from src.assistant import answer as answer_fn  # noqa: PLW0127
+    if sample < 0 or limit < 0:
+        raise ValueError("Размер выборки не может быть отрицательным")
+    signature = fingerprint(set_path, mode, settings, sample, limit)
 
     fieldnames, rows, lineterminator = read_csv(set_path)
     rows = pick_sample(rows, sample)
     if limit > 0:
         rows = rows[:limit]
 
+    if not rows or len({r.get("id") for r in rows if r.get("id")}) != len(rows):
+        raise ValueError("Нужен непустой набор с уникальными идентификаторами")
+
     out_dir.mkdir(parents=True, exist_ok=True)
     started_at = datetime.now().astimezone()
     partial = latest_partial(out_dir, mode) if resume else None
     if partial is not None:
-        done = load_partial(partial)
+        done = load_partial(partial, signature)
         csv_path = Path(str(partial).removesuffix(".partial.jsonl") + ".csv")
         if not quiet:
             print(f"Продолжаю прогон: {partial.name}, уже готово {len(done)}")
@@ -239,6 +265,21 @@ def run(set_path: Path, out_dir: Path, mode: str, sample: int, limit: int, resum
         csv_path = choose_path(out_dir, mode, settings.kb_version, started_at.strftime("%Y-%m-%d"))
         partial = Path(str(csv_path)[:-4] + ".partial.jsonl")
 
+    if any(csv_path.with_suffix(ext).exists() for ext in (".csv", ".json", ".md")):
+        raise ValueError("Результат уже существует. Запустите без --resume.")
+    if answer_fn is None:
+        if mode == "retrieval":
+            answer_fn = retrieval_answer_fn(settings)
+        else:
+            from src.assistant import answer as answer_fn
+    if not partial.exists():
+        with partial.open("x", encoding="utf-8") as fh:
+            fh.write(json.dumps({"fingerprint": signature}, ensure_ascii=False) + "\n")
+    else:
+        with partial.open("rb+") as fh:
+            fh.seek(-1, 2)
+            if fh.read(1) != b"\n":
+                fh.write(b"\n")
     todo = [r for r in rows if r["id"] not in done]
     t0 = time.perf_counter()
     with partial.open("a", encoding="utf-8") as fh:
@@ -276,6 +317,8 @@ def run(set_path: Path, out_dir: Path, mode: str, sample: int, limit: int, resum
     meta: dict[str, Any] = {
         "results_file": csv_path.name,
         "mode": mode,
+        "fingerprint": signature,
+        "resumed_count": len(rows) - len(todo),
         "set_file": str(set_path.relative_to(ROOT)) if set_path.is_relative_to(ROOT) else str(set_path),
         "run_started_at": started_at.isoformat(timespec="seconds"),
         "duration_s": round(time.perf_counter() - t0, 1),
@@ -291,6 +334,8 @@ def run(set_path: Path, out_dir: Path, mode: str, sample: int, limit: int, resum
         "questions": [{"id": r["id"], **{k: v for k, v in done.get(r["id"], {}).items() if k not in {"id", "answer"}}}
                       for r in rows],
     }
+    if fingerprint(set_path, mode, settings, sample, limit) != signature:
+        raise ValueError("Данные или код изменились во время прогона. Повторите без --resume.")
     write_csv(csv_path, fieldnames, rows, lineterminator)
     csv_path.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     summ = summarize(rows, done, settings.top_k)
@@ -331,7 +376,7 @@ def main(argv: list[str] | None = None) -> int:
     rel = (lambda x: x.relative_to(ROOT) if x.is_relative_to(ROOT) else x)
     print(f"Сводка:     {rel(csv_path.with_suffix('.md'))}")
     print(f"Результаты: {rel(csv_path)}")
-    return 0
+    return 2 if meta["errors_count"] else 0
 
 
 if __name__ == "__main__":

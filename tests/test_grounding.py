@@ -1,0 +1,81 @@
+"""Границы статической базы, проверка источников и доступности компонентов."""
+from dataclasses import replace
+from unittest.mock import Mock
+
+import pytest
+import requests
+
+from src import assistant, retriever
+from src.grounding import live_data_limit, valid_references
+from src.vk_bot import VkBot
+
+
+@pytest.mark.parametrize("question", [
+    "Где смотреть переносы занятий?",
+    "Выложили замены пар на сегодня?",
+    "Будет ли отмена лекции?",
+    "Во сколько у нас завтра пара?",
+    "Когда у меня экзамен по химии?",
+    "Почему мне не пришла стипендия на карту?",
+    "Когда поступит стипуха за этот месяц?",
+])
+def test_no_live_data_when_search_has_a_near_match(question, fake_ollama):
+    fake_ollama.rewrite_reply = "Стипендия"
+    fake_ollama.reply = "Всё будет завтра [1]."
+    result = assistant.answer(question)
+    assert result["refused"] and result["retrieved"] and not result["error"]
+    assert not result["sources"] and not result["context_chunk_ids"]
+    assert not fake_ollama.answer_calls and "завтра" not in result["answer"]
+
+
+@pytest.mark.parametrize("question", [
+    "Когда выплачивают стипендию?",
+    "Где посмотреть, когда у нас пары?",
+    "Во сколько первая пара?",
+    "Как заменить пропуск?",
+    "Где находится экзаменационная комиссия?",
+    "На какую карту перечисляется стипендия?",
+])
+def test_general_rule_still_available(question):
+    assert live_data_limit(question, []) is None
+
+
+def test_explicit_schedule_change_source_allows_answer():
+    assert live_data_limit("Где публикуют замены пар?", [{"text": "Переносы занятий публикуют в журнале."}]) is None
+
+
+def test_unknown_link_and_mixed_citations_are_rejected(fake_ollama):
+    for text in ("Справка на https://example.invalid [1].", "Справка [1][98].", "Справка [0]."):
+        fake_ollama.reply = text
+        answer = assistant.answer("Где заказать справку?")
+        assert "три дня" in answer["answer"] and "example.invalid" not in answer["answer"]
+    assert valid_references("Адрес https://example.test/a [1].", [{"text": "https://example.test/a"}])
+
+
+def test_clarification_not_replaced_with_fact(fake_ollama):
+    fake_ollama.reply = "Уточните, какая справка нужна?"
+    result = assistant.answer("Нужна справка")
+    assert result["answer"] == fake_ollama.reply and not result["sources"] and not result["refused"]
+
+
+def test_boot_retries_network_error(monkeypatch, isolated_settings):
+    bot = VkBot(isolated_settings)
+    bot.sleep = Mock()
+    server = Mock(side_effect=[requests.Timeout(), {"server": "test", "key": "key", "ts": "123"}])
+    monkeypatch.setattr(bot, "api", server)
+    bot.poll_once = Mock()
+    bot.run(lambda: bot.poll_once.called)
+    assert server.call_count == 2 and bot.ts == "123"
+    bot.sleep.assert_called_once_with(1)
+
+
+def test_wrong_version_and_invalid_embeddings(tmp_path, isolated_settings):
+    path = tmp_path / "kb.jsonl"
+    path.write_text('{"chunk_id":"x","text":"test","kb_version":"before"}', encoding="utf-8")
+    with pytest.raises(retriever.RetrievalError, match="KB_VERSION"):
+        retriever.Index.build(replace(isolated_settings, kb_version="after"), path, tmp_path)
+    for vector in ([], [0.0], [float("nan")], [float("inf")]):
+        with pytest.raises(retriever.RetrievalError):
+            retriever._normalize(vector)
+    with pytest.raises(retriever.RetrievalError):
+        retriever._dot([1], [1, 0])

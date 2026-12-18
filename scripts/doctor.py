@@ -40,6 +40,7 @@ def check_python() -> bool:
         report(FAIL, f"Python {sys.version.split()[0]}", "нужен Python 3.11 или новее")
         return False
     try:
+        import dotenv  # noqa: F401
         import requests  # noqa: F401
         import yaml  # noqa: F401
     except ImportError as exc:
@@ -99,6 +100,11 @@ def check_kb(settings, ollama_ok: bool) -> None:
         report(FAIL, f"база знаний не читается: {exc}", "python scripts/build_kb.py")
         return
     report(OK, f"база знаний: фрагментов {len(chunks)} ({retriever.CHUNKS_FILE.relative_to(ROOT)})")
+    versions = {c.get("kb_version") for c in chunks}
+    if versions != {settings.kb_version}:
+        report(FAIL, f"KB_VERSION={settings.kb_version}, версии фрагментов {versions}",
+               "Проверьте KB_VERSION в .env и пересоберите базу при необходимости.")
+        return
     if not ollama_ok:
         report(WARN, "индекс не проверен: нет Ollama или моделей")
         return
@@ -162,6 +168,10 @@ def check_answer() -> None:
     if result.get("error"):
         report(FAIL, f"answer() вернул ошибку: {result['error']}")
         return
+    if result.get("refused") or not result.get("sources"):
+        report(FAIL, "На вопрос о справке получен отказ или ответ без источника")
+        print(result["answer"][:600])
+        return
     report(OK, f"answer() ответил за {result['latency_ms'] / 1000:.1f} с, источников: {len(result['sources'])}")
     print("       " + result["answer"].replace("\n", "\n       ")[:600])
 
@@ -169,19 +179,23 @@ def check_answer() -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--answer", action="store_true", help="задать боту один настоящий вопрос")
+    parser.add_argument("--no-vk", action="store_true", help="только локальная проверка Ollama и базы")
     args = parser.parse_args()
     if not check_python():
         return 1
     from src.config import settings
 
-    check_env(settings)
+    if not args.no_vk:
+        check_env(settings)
     ollama_ok = check_ollama(settings)
     check_kb(settings, ollama_ok)
-    check_vk(settings)
-    if args.answer and ollama_ok:
+    if not args.no_vk:
+        check_vk(settings)
+    if args.answer and ollama_ok and not _failed:
         check_answer()
     print()
-    print("Есть ошибки, исправьте пункты FAIL." if _failed else "Всё готово: python -m src.vk_bot")
+    ready = "Локальная проверка пройдена. ВК не проверялся." if args.no_vk else "Всё готово: python -m src.vk_bot"
+    print("Есть ошибки, исправьте пункты FAIL." if _failed else ready)
     return 1 if _failed else 0
 
 

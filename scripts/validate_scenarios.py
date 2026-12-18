@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 REQUIRED = ["id", "question", "category", "in_kb", "reference_answer_or_criteria", "expected_doc_id", "expected_chunk_ids"]
-PLAN = {"area": 40, "paraphrase": 15, "needs_chunk_search": 10, "ambiguous": 8, "not_in_kb": 15, "off_topic": 7, "insufficient_or_conflict": 5}
+PLAN = {"area": 40, "paraphrase": 15, "needs_chunk_search": 13, "ambiguous": 8, "not_in_kb": 10, "off_topic": 7, "insufficient_or_conflict": 7}
 def norm(q):
     q = q.casefold().replace("ё", "е")
     q = re.sub(r"[^\w\s]", " ", q)
@@ -34,7 +34,9 @@ def main():
     if not rows:
         print("Файл пуст"); return 1
     miss = [c for c in REQUIRED if c not in rows[0]]
-    if miss: errors.append(f"нет колонок: {', '.join(miss)}")
+    if miss:
+        print(f"ОШИБКА: нет колонок: {', '.join(miss)}")
+        return 1
     chunks = {}
     if a.chunks.is_file():
         for l in a.chunks.read_text(encoding="utf-8").splitlines():

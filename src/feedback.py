@@ -73,6 +73,9 @@ class FeedbackStore:
     # ---------- загрузка ----------
     def _load(self) -> None:
         for rec in _read_jsonl(self.path):
+            # Старые записи не разделяли диалоговые и самостоятельные ответы.
+            if rec.get("scope") != "standalone":
+                continue
             if rec.get("question") and rec.get("rating") in ("up", "down"):
                 self._apply(rec["question"], rec.get("answer") or "", rec["rating"], str(rec.get("peer_id")))
         for rec in _read_jsonl(self.approved_path):
@@ -92,8 +95,9 @@ class FeedbackStore:
 
     # ---------- запись ----------
     def record(self, *, peer_id: int, rating: str, question: str | None, answer: str | None,
-               answer_id: str | None = None) -> QuestionStats | None:
+               answer_id: str | None = None, contextual: bool = False) -> QuestionStats | None:
         rec = {
+            "scope": "dialogue" if contextual else "standalone",
             "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "peer_id": peer_id,
             "rating": "up" if rating == "up" else "down",
@@ -103,7 +107,7 @@ class FeedbackStore:
         }
         with self._lock:
             _append_jsonl(self.path, rec)
-            if not question:
+            if contextual or not question:
                 return None
             return self._apply(question, answer or "", rec["rating"], str(peer_id))
 

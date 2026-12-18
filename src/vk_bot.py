@@ -245,7 +245,7 @@ class VkBot:
         self._answers: dict[str, tuple[Any, ...]] = {}
         self._answers_lock = threading.Lock()
         self.started_at = time.monotonic()
-        self.stats = {"answers": 0, "latency_ms": 0, "refused": 0, "errors": 0, "cached": 0}
+        self.stats = {"answers": 0, "latency_ms": 0, "refused": 0, "errors": 0, "cached": 0, "send_failed": 0}
         self._stats_lock = threading.Lock()
         self.keyboards_enabled = True  # выключается, если ВК отклонил клавиатуру
         # requests.Session не потокобезопасна, поэтому у каждого потока своя сессия:
@@ -296,15 +296,29 @@ class VkBot:
             params: dict[str, Any] = {"peer_id": peer_id, "message": part, "random_id": random.randint(1, 2**31 - 1)}
             if keyboard and n == len(parts) and self.keyboards_enabled:  # клавиатура под последней частью
                 params["keyboard"] = keyboard
-            try:
-                self.api("messages.send", http=http or self.send_http, **params)
-            except VkApiError as exc:
-                if "keyboard" not in params or exc.code not in KEYBOARD_ERRORS:
-                    raise
-                log.warning("ВК не принял клавиатуру (%s), отправляю без неё", exc)
-                self.keyboards_enabled = False
-                params.pop("keyboard")
-                self.api("messages.send", http=http or self.send_http, **params)
+            # Повторяем только текущую часть с тем же random_id.
+            retries = 0
+            while True:
+                try:
+                    self.api("messages.send", http=http or self.send_http, **params)
+                    break
+                except VkApiError as exc:
+                    if "keyboard" in params and exc.code in KEYBOARD_ERRORS:
+                        log.warning("ВК не принял клавиатуру (%s), отправляю без неё", exc)
+                        self.keyboards_enabled = False
+                        params.pop("keyboard")
+                        continue
+                    if exc.code not in RETRYABLE_VK_ERRORS or retries >= 2:
+                        raise
+                except requests.HTTPError as exc:
+                    status = getattr(exc.response, "status_code", None)
+                    if status not in (429, 500, 502, 503, 504) or retries >= 2:
+                        raise
+                except (requests.Timeout, requests.ConnectionError):
+                    if retries >= 2:
+                        raise
+                self.sleep(2 ** retries)
+                retries += 1
 
     def typing(self, peer_id: int) -> None:
         try:
@@ -335,9 +349,7 @@ class VkBot:
         if self.dialogue_answer_fn is None:
             return self.answer_fn(text)
         history = self.memory.get(peer_id)
-        result = self.dialogue_answer_fn(text, history)
-        self.memory.add_exchange(peer_id, text, str(result.get("answer") or ""))
-        return result
+        return self.dialogue_answer_fn(text, history)
 
     def _remember_answer(self, peer_id: int, question: str, reply: str,
                          result: dict[str, Any] | None = None) -> str:
@@ -355,13 +367,13 @@ class VkBot:
             answer=(result or {}).get("answer"), answer_id=answer_id,
         )
 
-    def _save_feedback(self, peer_id: int, payload: dict[str, Any]) -> None:
+    def _save_feedback(self, peer_id: int, payload: dict[str, Any]) -> bool:
         """Оценка ответа -> logs/feedback.jsonl и учёт при следующих ответах (src/feedback.py)."""
         with self._answers_lock:
             known = self._answers.get(str(payload.get("id")))
-        result = None
-        if known:
-            result = dict(known[3]) if len(known) > 3 and known[3] else {"answer": known[2]}
+        if not known or known[0] != peer_id:
+            return False
+        result = dict(known[3]) if len(known) > 3 and known[3] else {"answer": known[2]}
         try:
             self.feedback_fn(
                 peer_id=peer_id,
@@ -372,6 +384,8 @@ class VkBot:
             )
         except Exception:
             log.exception("Не удалось учесть оценку")
+            return False
+        return True
 
     def _command_reply(self, peer_id: int, text: str, payload: dict[str, Any],
                        client: dict[str, Any] | None = None) -> tuple[str, str | None] | None:
@@ -379,12 +393,13 @@ class VkBot:
 
         Клавиатура None означает «по умолчанию» (основное меню, если клиент его поддерживает).
         """
-        inline = bool((client or {}).get("inline_keyboard"))
+        inline = self.keyboards_enabled and bool((client or {}).get("inline_keyboard"))
         if payload.get("fb") in ("up", "down"):
-            self._save_feedback(peer_id, payload)
+            if not self._save_feedback(peer_id, payload):
+                return "Не удалось учесть оценку. Задайте вопрос ещё раз.", None
             return msg("feedback_thanks" if payload["fb"] == "up" else "feedback_sorry"), None
         topic = payload.get("topic")
-        if topic in TOPICS:
+        if isinstance(topic, str) and topic in TOPICS:
             title, questions = TOPICS[topic]
             text_out = msg("topic_examples", topic=title)
             if not inline:
@@ -411,7 +426,7 @@ class VkBot:
             st["latency_ms"] += int(result.get("latency_ms") or 0)
             st["refused"] += bool(result.get("refused"))
             st["errors"] += bool(result.get("error"))
-            st["cached"] += bool(result.get("cached") or result.get("helpful_votes"))
+            st["cached"] += bool(result.get("cached"))
 
     def stats_text(self) -> str:
         """Сводка для администратора (/stats): работа с момента запуска и оценки пользователей."""
@@ -422,6 +437,7 @@ class VkBot:
         lines = [
             f"Работаю {uptime // 3600} ч {uptime % 3600 // 60} мин, ответов: {n}",
             f"Очередь сейчас: {self._pending}",
+            f"Ошибок отправки: {st['send_failed']}",
         ]
         if n:
             lines.append(
@@ -429,7 +445,7 @@ class VkBot:
                 f"сбоев: {st['errors']}; мгновенных (кэш/👍): {st['cached']}"
             )
         fb = feedback.get_store(self.cfg.log_dir).summary(top=3)
-        lines.append(f"Оценки за всё время: 👍 {fb['up']} / 👎 {fb['down']} по {fb['questions']} вопросам")
+        lines.append(f"Оценки самостоятельных вопросов: 👍 {fb['up']} / 👎 {fb['down']} по {fb['questions']} вопросам")
         if fb["worst"]:
             lines.append("Чаще всего не помогло:")
             lines += [f"• {q} (👍{u} 👎{d})" for q, u, d in fb["worst"]]
@@ -443,6 +459,7 @@ class VkBot:
         client = message.get("_client_info") or {}
         main_kb = MAIN_KEYBOARD if client.get("keyboard") else None
         keyboard = None
+        delivered_result = None
         try:
             command = self._command_reply(int(peer_id), text, parse_payload(message), client)
             voice = None if text else voice_transcript(message)
@@ -461,7 +478,6 @@ class VkBot:
                 keeper.start()
                 try:
                     result = self._answer_for_peer(int(peer_id), text)
-                    self._count(result)
                     reply = format_reply(result)
                     if voice:
                         reply = msg("voice_heard", text=voice) + "\n\n" + reply
@@ -474,14 +490,22 @@ class VkBot:
                     # Ответ по базе (в том числе отказ): просим оценку кнопками под сообщением.
                     first_url = next((s.get("url") for s in result.get("sources") or [] if s.get("url")), None)
                     keyboard = feedback_keyboard(self._remember_answer(int(peer_id), text, reply, result), first_url)
+                delivered_result = result
         except Exception:
             log.exception("Ошибка при формировании ответа")
             reply = msg("error")
         try:
             self.send(peer_id, reply, keyboard=keyboard)
-            log.info("Ответ отправлен peer_id=%s (%d симв.)", peer_id, len(reply))
         except Exception:
+            with self._stats_lock:
+                self.stats["send_failed"] += 1
             log.exception("Не удалось отправить сообщение peer_id=%s", peer_id)
+            return
+        if delivered_result is not None:
+            self._count(delivered_result)
+            if self.dialogue_answer_fn and not delivered_result.get("error") and len(text) <= self.cfg.max_question_chars:
+                self.memory.add_exchange(int(peer_id), text, str(delivered_result.get("answer") or ""))
+        log.info("Ответ отправлен peer_id=%s (%d симв.)", peer_id, len(reply))
 
     def _notify(self, peer_id: Any, text: str) -> None:
         """Быстрый служебный ответ из главного потока (через его собственную сессию)."""
@@ -497,12 +521,14 @@ class VkBot:
             if not isinstance(upd, dict) or upd.get("type") != "message_new":
                 continue
             obj = upd.get("object") or {}
+            if not isinstance(obj, dict):
+                continue
             message = obj.get("message") or {}
-            if message.get("out"):
+            if not isinstance(message, dict) or message.get("out"):
                 continue
             # Что умеет клиент пользователя (клавиатуры, inline-кнопки) - нужно при ответе.
             message = {**message, "_client_info": obj.get("client_info") or {}}
-            log.info("Входящее сообщение от %s: %r", message.get("from_id"), (message.get("text") or "")[:80])
+            log.info("Получено сообщение (%d симв.)", len(message.get("text") or ""))
             peer_id = message.get("peer_id") or message.get("from_id")
             with self._pending_lock:
                 ahead = self._pending
@@ -545,16 +571,18 @@ class VkBot:
             self.process_updates(data.get("updates") or [])
 
     def run(self, should_stop: Callable[[], bool] = lambda: False) -> None:
-        self.refresh_server()
-        log.info("Бот запущен (сообщество %s). Остановка: Ctrl+C", self.cfg.vk_group_id)
         backoff = 1
         while not should_stop():
             try:
+                if self.server is None:
+                    self.refresh_server()
+                    log.info("Бот запущен (сообщество %s). Остановка: Ctrl+C", self.cfg.vk_group_id)
                 self.poll_once()
                 backoff = 1
                 continue
             except requests.RequestException as exc:
-                log.warning("Сеть недоступна (%s). Повтор через %d с", exc, backoff)
+                # URL Long Poll содержит временный ключ.
+                log.warning("Сеть недоступна (%s). Повтор через %d с", type(exc).__name__, backoff)
             except (ValueError, KeyError, TypeError) as exc:
                 log.warning("Некорректный ответ сервера ВК (%s: %s). Повтор через %d с",
                             type(exc).__name__, exc, backoff)
@@ -565,7 +593,8 @@ class VkBot:
             self.sleep(backoff)
             backoff = min(backoff * 2, 60)
             try:
-                self.refresh_server(keep_ts=True)
+                if self.server is not None:
+                    self.refresh_server(keep_ts=True)
             except VkApiError as exc:
                 if exc.code not in RETRYABLE_VK_ERRORS:
                     raise
