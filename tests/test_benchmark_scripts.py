@@ -229,6 +229,12 @@ def test_calc_metrics_formulas(tmp_path, capsys):
     assert "t3: порог слишком жёсткий?" in out
 
 
+def test_refusal_error_cause_distinguishes_generation_from_threshold():
+    row = {"expected_chunk_ids": "evidence", "retrieved_chunk_ids": "evidence", "refused": "true"}
+    assert "ложный отказ модели" in calc_metrics.guess_error_cause(row, {"context_chunk_ids": ["evidence"]}, 5)
+    assert "порог" in calc_metrics.guess_error_cause(row, {"context_chunk_ids": []}, 5)
+
+
 def test_calc_metrics_andrei_three_rows(tmp_path, capsys):
     """Тест Андрея (10.12): три строки - правильный фрагмент на 1-м месте, на 3-м и не найден.
 
