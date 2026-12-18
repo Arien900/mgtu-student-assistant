@@ -13,8 +13,8 @@ def test_main_benchmark_passes_static_validation():
     errors, counts, answered, unanswered = validate()
     assert errors == []
     assert sum(counts.values()) == 100
-    assert answered == 73
-    assert unanswered == 27
+    assert answered == 76
+    assert unanswered == 24
     assert sum(count for key, count in counts.items() if key.startswith("area_")) == 40
 
 
