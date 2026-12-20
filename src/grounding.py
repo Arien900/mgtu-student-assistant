@@ -91,6 +91,20 @@ def live_data_limit(question: str, chunks: list[dict[str, Any]] | None = None) -
     if _PRIVATE_PHONE.search(q):
         return ("В моей базе нет личных телефонов. Для связи с сотрудником проверьте "
                 "служебные контакты его подразделения на официальном сайте МГТУ.")
+    if chunks is not None:
+        group = re.search(r"\b[а-яa-z]{2,}-\d{1,4}(?:-\d+)*\b", q)
+        if group and re.search(r"\b(?:куратор|староста|наставник)\w*", q):
+            if not any(group[0] in _literal(c["text"]) for c in chunks):
+                return ("В моей базе нет сведений о назначении для этой группы. "
+                        "Назовите шифр группы в дирекции института или деканате.")
+        if re.search(r"\b(?:закрыва|открыва|работает|режим работы|часы работы)", q):
+            day = re.search(r"\b(?:понедельни|вторни|сред[ау]|четверг|пятниц|суббот|воскресен)", q)
+            place = re.search(r"\b(?:библиот|столов|деканат|бассейн|спортзал|общежит)", q)
+            if day and place and not any(
+                place[0] in _literal(c["text"]) and re.search(r"\d{1,2}[:.]\d{2}\b|час(?:ов|а)?\b", c["text"])
+                for c in chunks
+            ):
+                return "В моей базе нет подтверждённого графика работы этого места на указанный день."
     if (_VISIT_TIME.search(q) and _OFFICE.search(q) and _VISIT.search(q)
             and not re.search(r"\b(?:по графику|по расписанию|по опубликованному графику|обычно)\b", q)):
         return ("Не могу подтвердить, что вас примут в указанное время. "
@@ -113,6 +127,45 @@ def live_data_limit(question: str, chunks: list[dict[str, Any]] | None = None) -
         return ("У меня нет доступа к данным о зачислении конкретной выплаты. "
                 "Дату поступления денег на вашу карту подтвердить не могу.")
     return None
+
+
+def prefix_address(question: str, chunks: list[dict]) -> tuple[str, dict] | None:
+    """Читаем явную пару «префикс» — адрес, не разбирая шифр конкретной аудитории."""
+    q = _literal(question)
+    if "префикс" not in q or not re.search(r"\b(?:аудитор|корпус)", q):
+        return None
+    labels = re.findall(r"(?<![\w-])\d+-(?!\w)", q)
+    if len(labels) != 1 or len(re.findall(r"\d+", q)) != 1:
+        return None
+    label = labels[0]
+    entries = {}
+    for chunk in chunks:
+        for value in re.findall(rf"«{re.escape(label)}»\s*—\s*([^;\n]+)", chunk["text"]):
+            entries[value.rstrip(". ")] = chunk
+    if len(entries) != 1:
+        return None
+    value, source = next(iter(entries.items()))
+    return f"Для префикса «{label}» в справочнике указано: {value}.", source
+
+
+def unsupported_excerpt(question: str, passage: str) -> bool:
+    """При сбое генерации не выдавать справочное описание вместо инструкции."""
+    q, text = _literal(question), _literal(passage)
+    if re.search(r"\b(?:записа|зарегистрирова|поступить|вступить)", q):
+        return not re.search(r"\b(?:запис|регистр|поступ|вступ|заяв|обрат|подат)", text)
+    if re.search(r"\b(?:срок|дата|даты|дедлайн)\w*", q) and "документ" in q:
+        return not ("документ" in text and re.search(r"\b(?:срок|дат|до |дн|числ)", text))
+    return False
+
+
+def missing_deadline(question: str, answer: str) -> bool:
+    """Модель иногда сообщает о пропущенном сроке только после общей вводной фразы."""
+    if not re.search(r"\b(?:срок|дат[ауые]|дедлайн)\w*", _literal(question)):
+        return False
+    return bool(re.search(
+        r"\b(?:срок\w*|дат[ауы])\b[^.!?]{0,60}\b(?:не указаны?|не приведены?|отсутствуют|нет)\b",
+        _literal(answer),
+    ))
 
 
 def valid_references(text: str, chunks: list[dict[str, Any]]) -> bool:
@@ -146,9 +199,10 @@ def stipend_query(question: str) -> bool:
         return False
     rest = re.sub(
         r"\b(?:а|я|у|меня|мне|моя|моей|мою|какая|какой|какую|сколько|скока|размер|сумма|"
-        r"подскажите|пожалуйста|сейчас|получаю|платят|обычн\w*|базов\w*|государственн\w*|"
+        r"подскажите|пожалуйста|сейчас|получаю|платят|именно|обычн\w*|базов\w*|государственн\w*|"
         r"стипенди[яию]|стипух[аиу]|стип[ауые]|академическ\w*|социальн\w*|"
-        r"в|на|для|студент\w*|мгту|во|вузе?|спо|колледж\w*|бакалавриат\w*|специалитет\w*|магистратур\w*)\b",
+        r"в|на|для|студент\w*|мгту|во|вузе?|спо|колледж\w*|бакалавриат\w*|специалитет\w*|магистратур\w*|"
+        r"высш\w+|образовани\w*|средн\w+|профессиональн\w+)\b",
         "", q,
     )
     return not re.search(r"\w", rest)
@@ -157,8 +211,8 @@ def stipend_query(question: str) -> bool:
 def stipend_overview(question: str, chunks: list[dict[str, Any]]) -> tuple[str, list[dict]] | None:
     """Базовые ставки из таблицы, без вывода о личном праве на выплаты."""
     q = _literal(question)
-    college = re.search(r"\b(?:спо|колледж\w*)\b", q)
-    higher = re.search(r"\b(?:во|вузе?|бакалавриат\w*|специалитет\w*|магистратур\w*)\b", q)
+    college = re.search(r"\b(?:спо|колледж\w*|средн\w+ профессиональн\w+)\b", q)
+    higher = re.search(r"\b(?:во|вузе?|бакалавриат\w*|специалитет\w*|магистратур\w*|высш\w+)\b", q)
     lines, sources = [], []
     for stem, label in (("академическ", "Академическая"), ("социальн", "Социальная")):
         if ("социальн" in q or "академическ" in q) and stem not in q:
