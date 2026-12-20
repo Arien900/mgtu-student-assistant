@@ -110,7 +110,7 @@ def fingerprint(set_path: Path, mode: str, settings, sample: int, limit: int) ->
     config = ("kb_version", "top_k", "max_chunks_per_doc", "relevance_threshold", "query_rewrite_below",
               "embedding_model", "llm_model", "llm_num_ctx", "llm_num_threads", "llm_timeout_s",
               "max_question_chars")
-    files = [ROOT / "data/processed/chunks.jsonl", ROOT / "data/slang.csv",
+    files = [ROOT / "data/processed/chunks.jsonl", ROOT / "data/slang.csv", ROOT / "data/staff_directory.json",
              Path(getattr(settings, "messages_file", ROOT / "config/messages.yaml")),
              *sorted((ROOT / "src").glob("*.py")), Path(__file__)]
     return {

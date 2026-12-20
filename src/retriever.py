@@ -4,8 +4,8 @@
 Имя файла кэша содержит модель эмбеддингов и SHA-256 файла базы, поэтому при любой правке базы
 индекс пересчитывается сам.
 
-**Единицы score.** Косинусная близость нормированных векторов запроса и фрагмента,
-обрезанная снизу нулём: диапазон 0..1, чем больше, тем ближе по смыслу. В этих же единицах
+**Единицы score.** Косинусная близость плюс поправка на редкие слова,
+ограниченная диапазоном 0..1. В этих же единицах
 задаётся RELEVANCE_THRESHOLD в .env.
 
 Перестроить индекс вручную (например, после обновления базы на машине бота):
@@ -28,6 +28,7 @@ from typing import Any
 import requests
 
 from src.config import ROOT_DIR, Settings, settings
+from src.query import Vocabulary, staff_listing, subject
 
 CHUNKS_FILE = ROOT_DIR / "data" / "processed" / "chunks.jsonl"
 INDEX_DIR = ROOT_DIR / "data" / "index"
@@ -99,7 +100,7 @@ SLANG: dict[str, str] = {
     "академ": "академический отпуск",
 }
 SLANG_FILE = Path(__file__).resolve().parents[1] / "data" / "slang.csv"
-SLANG_EXACT: dict[str, str] = {}
+SLANG_EXACT: dict[str, str] = {"уму": "учебно-методическое управление"}
 SLANG_PHRASES: dict[str, str] = {}
 
 
@@ -184,6 +185,12 @@ def normalize_query(text: str) -> str:
         if f" {phrase} " in f" {low_text} " and norm.lower() not in low_text:
             out.append(norm)
     normalized = " ".join(out)
+    if re.search(r"\bбиблиотек\w*", low_text) and re.search(r"\b(?:аудитор|адрес|кабинет|корпус)\w*", low_text):
+        normalized += " библиотечно-информационный комплекс адрес"
+    if staff_listing(low_text):
+        normalized += " педагогический состав подразделения список"
+    if re.search(r"\b(?:главн\w+|основн\w+) корпус\w*", low_text) and re.search(r"\b(?:адрес|улиц\w+)\b", low_text):
+        normalized += " местонахождение университета юридический адрес"
     if len(words) == 1:
         expansion = SHORT_QUERY_EXPANSIONS.get(words[0].lower())
         if expansion:
@@ -277,6 +284,7 @@ class Hit:
 class Index:
     def __init__(self, chunks: list[dict[str, Any]], vectors: list[list[float]], source_hash: str):
         self.chunks = chunks
+        self.vocabulary = Vocabulary(chunks, SLANG.keys() | SLANG_EXACT.keys())
         self.vectors = vectors
         self.source_hash = source_hash
         self.by_id = {c["chunk_id"]: c for c in chunks}
@@ -324,8 +332,11 @@ class Index:
 
     def search(self, query: str, top_k: int, cfg: Settings = settings) -> list[Hit]:
         """top-k фрагментов по убыванию score, rank с 1."""
+        query = subject(self.vocabulary.clean(query))
         qvec = embed([normalize_query(query)], cfg)[0]
-        scored = [(max(0.0, min(1.0, _dot(qvec, v))), i) for i, v in enumerate(self.vectors)]
+        scores = [_dot(qvec, v) for v in self.vectors]
+        bonus = self.vocabulary.bonuses(query, scores)
+        scored = [(max(0.0, min(1.0, score + bonus.get(i, 0))), i) for i, score in enumerate(scores)]
         scored.sort(key=lambda t: (-t[0], t[1]))
         # Разнообразие выдачи: не больше max_per_doc фрагментов одного документа, иначе длинная
         # однотипная карточка (например, список контактов служб) вытесняет остальные источники.

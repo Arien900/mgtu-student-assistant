@@ -91,6 +91,20 @@ def live_data_limit(question: str, chunks: list[dict[str, Any]] | None = None) -
     if _PRIVATE_PHONE.search(q):
         return ("В моей базе нет личных телефонов. Для связи с сотрудником проверьте "
                 "служебные контакты его подразделения на официальном сайте МГТУ.")
+    if chunks is not None:
+        group = re.search(r"\b[а-яa-z]{2,}-\d{1,4}(?:-\d+)*\b", q)
+        if group and re.search(r"\b(?:куратор|староста|наставник)\w*", q):
+            if not any(group[0] in _literal(c["text"]) for c in chunks):
+                return ("В моей базе нет сведений о назначении для этой группы. "
+                        "Назовите шифр группы в дирекции института или деканате.")
+        if re.search(r"\b(?:закрыва|открыва|работает|режим работы|часы работы)", q):
+            day = re.search(r"\b(?:понедельни|вторни|сред[ау]|четверг|пятниц|суббот|воскресен)", q)
+            place = re.search(r"\b(?:библиот|столов|деканат|бассейн|спортзал|общежит)", q)
+            if day and place and not any(
+                place[0] in _literal(c["text"]) and re.search(r"\d{1,2}[:.]\d{2}\b|час(?:ов|а)?\b", c["text"])
+                for c in chunks
+            ):
+                return "В моей базе нет подтверждённого графика работы этого места на указанный день."
     if (_VISIT_TIME.search(q) and _OFFICE.search(q) and _VISIT.search(q)
             and not re.search(r"\b(?:по графику|по расписанию|по опубликованному графику|обычно)\b", q)):
         return ("Не могу подтвердить, что вас примут в указанное время. "
@@ -101,7 +115,7 @@ def live_data_limit(question: str, chunks: list[dict[str, Any]] | None = None) -
                    for c in chunks for s in [c["text"].casefold().replace("ё", "е")]):
             return ("В моей базе нет подтверждённых сведений о заменах и переносах занятий. "
                     "Уточните изменения в дирекции института или деканате.")
-    if (_CLASS.search(q) or re.search(r"\bэкзамен\w*", q)) and _PERSONAL.search(q):
+    if (_CLASS.search(q) or re.search(r"\b(?:экзамен\w*|экз[ыа]?)\b", q)) and _PERSONAL.search(q):
         if re.search(r"\b(?:во сколько|когда|сколько пар|какие пары|какая пара|какой парой)\b", q) and not re.search(
             r"\b(?:где|посмотреть|узнать|смотреть|проверить|найти)\b", q
         ):
@@ -113,6 +127,141 @@ def live_data_limit(question: str, chunks: list[dict[str, Any]] | None = None) -
         return ("У меня нет доступа к данным о зачислении конкретной выплаты. "
                 "Дату поступления денег на вашу карту подтвердить не могу.")
     return None
+
+
+def prefix_address(question: str, chunks: list[dict]) -> tuple[str, dict] | None:
+    """Читаем явную пару «префикс» — адрес, не разбирая шифр конкретной аудитории."""
+    q = _literal(question)
+    if "префикс" not in q or not re.search(r"\b(?:аудитор|корпус)", q):
+        return None
+    labels = re.findall(r"(?<![\w-])\d+-(?!\w)", q)
+    if len(labels) != 1 or len(re.findall(r"\d+", q)) != 1:
+        return None
+    label = labels[0]
+    entries = {}
+    for chunk in chunks:
+        for value in re.findall(rf"«{re.escape(label)}»\s*—\s*([^;\n]+)", chunk["text"]):
+            entries[value.rstrip(". ")] = chunk
+    if len(entries) != 1:
+        return None
+    value, source = next(iter(entries.items()))
+    return f"Для префикса «{label}» в справочнике указано: {value}.", source
+
+
+def unsupported_excerpt(question: str, passage: str) -> bool:
+    """При сбое генерации не выдавать справочное описание вместо инструкции."""
+    q, text = _literal(question), _literal(passage)
+    if re.search(r"\b(?:записа|зарегистрирова|поступить|вступить)", q):
+        return not re.search(r"\b(?:запис|регистр|поступ|вступ|заяв|обрат|подат)", text)
+    if re.search(r"\b(?:срок|дата|даты|дедлайн)\w*", q) and "документ" in q:
+        return not ("документ" in text and re.search(r"\b(?:срок|дат|до |дн|числ)", text))
+    return False
+
+
+def qualify_background(text: str, evidence: list[dict]) -> str:
+    """Не распространять общее правило на форму обучения без явного основания."""
+    if any("заочн" in _literal(c["text"]) for c in evidence):
+        return text
+    parts = re.split(r"(?<=[.!?])\s+(?=[А-ЯЁ])", text)
+    if len(parts) > 1 and not re.search(r"(?i)\bзаочн", parts[0]):
+        for i, part in enumerate(parts[1:], 1):
+            if re.match(r"(?i)(?:для )?заочн", part):
+                return " ".join(parts[:i]) + " Для заочной формы применимость правила не подтверждена."
+    return text
+
+
+def explicit_fact(question: str, chunks: list[dict]) -> tuple[str, dict] | None:
+    """Цитируем однозначную инструкцию или условие без соседних льгот и тарифов."""
+    from src.query import housing_eligibility
+
+    q = _literal(question)
+    if re.search(r"\b(?:какой сайт|адрес сайта|где сайт|ссылка на сайт)\b", q):
+        names = re.findall(r'«([^»]+)»', q)
+        if len(names) == 1:
+            sites = [(url, c) for c in chunks for item in c["text"].split(";")
+                     if f"«{names[0]}»" in _literal(item)
+                     for url in re.findall(r"(?<![@\w.-])(?:https?://)?[\w.-]+\.ru\b", item)]
+            if len(sites) == 1:
+                url, source = sites[0]
+                return f"В справочнике для «{names[0]}» указан сайт {url}.", source
+    location = re.search(r"\bгде (?:проходит|проводится) ([а-я]{6,}) практик", q)
+    if location:
+        # Упоминание специальности в названии кафедры не устанавливает место практики.
+        candidates = [c for c in chunks if re.search(
+            rf"(?:проход|провод)\w* [^.!?]{{0,55}}\b{location[1][:-2]}\w*[^.!?]{{0,40}}\bпрактик",
+            _literal(c["text"]),
+        )]
+        if len(candidates) == 1:
+            return candidates[0]["text"].strip(), candidates[0]
+    if re.search(r"\b(?:и как|а также|сколько|почему|срок|документ|телефон|плат|почт|вайфай|wi-fi)", q):
+        return None
+    if housing_eligibility(q) and not re.search(r"\b(?:сирот|инвалид|иностран|семейн|льгот|местн)", q):
+        pattern = r"мест\w* предоставля\w+[^.!?]+на период"
+        topic = "общежити"
+    elif "портал" in q and "парол" in q and re.search(r"\b(?:забыл|потерял|утерян)", q):
+        pattern = r"восстановлени\w* доступа[^.!?]+обрат"
+        topic = "портал"
+    elif re.search(r"\b(?:аудитори|кабинет)", q) and not re.search(r"\d|расписан|занят|работает", q):
+        # Ищем самостоятельную адресную карточку по названию службы.
+        terms = {w[:7] for w in re.findall(r"[а-я]{8,}", q)
+                 if not w.startswith(("аудитори", "кабинет", "наход", "располож", "подскаж", "универс"))}
+        cards = [c for c in chunks if any(_literal(c["text"]).startswith(t) for t in terms)
+                 and re.search(r"адрес:[^;]*\b(?:ауд|каб)\.?\s*\d", _literal(c["text"]))]
+        if len(cards) == 1:
+            return cards[0]["text"].strip(), cards[0]
+        return None
+    else:
+        return None
+    found = [c for c in chunks if topic in _literal(c["text"]) and re.search(pattern, _literal(c["text"]))]
+    if len(found) == 1:
+        return found[0]["text"].strip(), found[0]
+    return None
+
+
+def missing_procedure(question: str, chunks: list[dict]) -> bool:
+    """Для составного запроса о подаче нужны подтверждения обоих условий."""
+    q = _literal(question)
+    if "документ" not in q:
+        return False
+    deadline = re.search(r"\b(?:срок|дедлайн)", q)
+    registration = re.search(r"\b(?:записаться|зарегистрироваться)", q)
+    if not (deadline or registration):
+        return False
+    evidence = " ".join(_literal(c["text"]) for c in chunks)
+    if "конкурс" in q:
+        evidence = " ".join(_literal(c["text"]) for c in chunks if "конкурс" in _literal(c["text"]))
+    if deadline and not re.search(r"\b(?:срок|дат[ауые]|до \d|дней|дня|недел|месяц|ежегодно|\d{1,2}\.\d{2})", evidence):
+        return True
+    return bool(registration and not re.search(r"\b(?:записаться|запись|регистраци|регистриру|заполн)", evidence))
+
+
+def missing_deadline(question: str, answer: str) -> bool:
+    """Модель иногда сообщает о пропущенном сроке только после общей вводной фразы."""
+    if not re.search(r"\b(?:срок|дат[ауые]|дедлайн)\w*", _literal(question)):
+        return False
+    return bool(re.search(
+        r"\b(?:срок\w*|дат[ауы]|дедлайн\w*)\b[^.!?]{0,60}\b(?:не указаны?|не приведены?|отсутствуют|нет)\b"
+        r"|\bнет (?:сведений|информации|данных)\b[^.!?]{0,60}\b(?:срок|дат[аеыу]|дедлайн)",
+        _literal(answer),
+    ))
+
+
+def grounded_hint(question: str, hint: str, cited: list[dict], context: list[dict]) -> bool:
+    """Не переносить условия из соседней карточки в совет после отказа.
+
+    Ищем пары значимых слов, появившиеся только в непроцитированном фрагменте.
+    Предлоги и окончания не влияют на сопоставление.
+    """
+    def pairs(text):
+        stems = [w[:5] for w in re.findall(r"[а-я]{5,}", _literal(text))]
+        return set(zip(stems, stems[1:]))
+
+    if not cited:
+        return False
+    unsupported = pairs(hint) - pairs(question)
+    for source in cited:
+        unsupported.difference_update(pairs(source["text"]))
+    return not any(unsupported & pairs(c["text"]) for c in context if c not in cited)
 
 
 def valid_references(text: str, chunks: list[dict[str, Any]]) -> bool:
@@ -146,9 +295,10 @@ def stipend_query(question: str) -> bool:
         return False
     rest = re.sub(
         r"\b(?:а|я|у|меня|мне|моя|моей|мою|какая|какой|какую|сколько|скока|размер|сумма|"
-        r"подскажите|пожалуйста|сейчас|получаю|платят|обычн\w*|базов\w*|государственн\w*|"
+        r"подскажите|пожалуйста|сейчас|получаю|платят|именно|обычн\w*|базов\w*|государственн\w*|"
         r"стипенди[яию]|стипух[аиу]|стип[ауые]|академическ\w*|социальн\w*|"
-        r"в|на|для|студент\w*|мгту|во|вузе?|спо|колледж\w*|бакалавриат\w*|специалитет\w*|магистратур\w*)\b",
+        r"в|на|для|студент\w*|мгту|во|вузе?|спо|колледж\w*|бакалавриат\w*|специалитет\w*|магистратур\w*|"
+        r"высш\w+|образовани\w*|средн\w+|профессиональн\w+)\b",
         "", q,
     )
     return not re.search(r"\w", rest)
@@ -157,8 +307,8 @@ def stipend_query(question: str) -> bool:
 def stipend_overview(question: str, chunks: list[dict[str, Any]]) -> tuple[str, list[dict]] | None:
     """Базовые ставки из таблицы, без вывода о личном праве на выплаты."""
     q = _literal(question)
-    college = re.search(r"\b(?:спо|колледж\w*)\b", q)
-    higher = re.search(r"\b(?:во|вузе?|бакалавриат\w*|специалитет\w*|магистратур\w*)\b", q)
+    college = re.search(r"\b(?:спо|колледж\w*|средн\w+ профессиональн\w+)\b", q)
+    higher = re.search(r"\b(?:во|вузе?|бакалавриат\w*|специалитет\w*|магистратур\w*|высш\w+)\b", q)
     lines, sources = [], []
     for stem, label in (("академическ", "Академическая"), ("социальн", "Социальная")):
         if ("социальн" in q or "академическ" in q) and stem not in q:

@@ -23,8 +23,12 @@ from typing import Any
 from src import feedback
 from src import llm, retriever, staff
 from src.config import settings
+from src.query import factual_subject, housing_eligibility, staff_listing, subject
 from src.messages import msg
-from src.grounding import live_data_limit, scholarship_amount, stipend_overview, stipend_query, valid_references
+from src.grounding import (
+    grounded_hint, live_data_limit, missing_deadline, prefix_address, scholarship_amount, stipend_overview, stipend_query,
+    explicit_fact, missing_procedure, qualify_background, unsupported_excerpt, valid_references,
+)
 
 _GREETING_RE = re.compile(
     r"^\s*(начать|старт|start|привет\w*|здравствуй\w*|добрый\s+(день|вечер)|доброе\s+утро|hi|hello)[\s!.)]*$",
@@ -177,6 +181,11 @@ _NAMED_SECTION = re.compile(
 def _section_context(question: str, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Для явно названного источника читаем прошедшие порог части по порядку."""
     match = _NAMED_SECTION.search(question)
+    if not match and chunks and chunks[0].get("doc_id") and staff_listing(question):
+        # У списков начало и продолжение могут быть разными фрагментами.
+        same = [c for c in chunks if c.get("doc_id") == chunks[0]["doc_id"]]
+        if len(same) > 1 and any(re.search(r"(?i)списк\w* преподавател", c["text"]) for c in same):
+            return sorted(same, key=lambda c: c["chunk_id"])
     if not match or re.search(r'[«“"]', _NAMED_SECTION.sub("", question, count=1)):
         return chunks
     title = next(value for value in match.groups() if value).strip().casefold()
@@ -206,9 +215,19 @@ def _rag(
     try:
         index = retriever.get_index(settings)
         chunks = getattr(index, "chunks", [])
+        if isinstance(index, retriever.Index):
+            q = index.vocabulary.clean(q)
+            retrieval_query = index.vocabulary.clean(retrieval_query)
+            if search_query:
+                search_query = retrieval_query
+        q = factual_subject(q)
         direct = staff.lookup(q, chunks)
-        if not direct and stipend_query(q):
-            direct = stipend_overview(q, chunks)
+        topic = subject(q)
+        if not direct and stipend_query(topic):
+            direct = stipend_overview(topic, chunks)
+            if direct and topic != q:
+                text, evidence = direct
+                direct = (text + "\nПраво на стипендию при вашей форме обучения нужно уточнить отдельно.", evidence)
             if not direct and re.search(r"\b(?:у меня|моя|мне)\b", q, re.I):
                 direct = ("Я не вижу ваших начислений. Уточните вид стипендии и уровень обучения (ВО или СПО).", [])
         if direct:
@@ -219,12 +238,19 @@ def _rag(
                 context_chunk_ids=[c["chunk_id"] for c in evidence], started=started,
             )
         hits = index.search(retrieval_query, top_k, settings)
-        clarification = _ambiguous_short_reply(retrieval_query)
+        clarification = _ambiguous_short_reply(subject(retrieval_query))
         if clarification:
             retrieved = [h.as_retrieved() for h in hits]
             return _result(clarification, retrieved=retrieved, started=started)
     except retriever.RetrievalError as exc:
         return _result(msg("error"), error=f"RetrievalError: {exc}", started=started)
+    # Не подставляем случайную карточку из векторного поиска вместо
+    # отсутствующего в справочнике человека.
+    person = re.fullmatch(r"(?i)(?:а )?кто так(?:ой|ая) ([а-яё-]+)[?!. ]*", q)
+    if person and not any(re.search(rf"(?i)\b{re.escape(person[1])}\b", c["text"]) for c in chunks):
+        return _result("В моей базе нет сведений об этом человеке. Если это сотрудник МГТУ, "
+                       "уточните ФИО и кафедру.", refused=True, retrieved=[h.as_retrieved() for h in hits],
+                       started=started)
     limit = live_data_limit(q) or live_data_limit(retrieval_query)
     if limit:
         return _result(limit, refused=True, retrieved=[h.as_retrieved() for h in hits], started=started)
@@ -257,25 +283,39 @@ def _rag(
     context_chunks = _section_context(q, [h.chunk for h in context])
     context_ids = [c["chunk_id"] for c in context_chunks]
 
-    if education_followup:
-        amount = scholarship_amount(q, context_chunks)
-        if amount:
-            text, chunk = amount
-            return _result(
-                text, sources=[_source(chunk)], retrieved=retrieved,
-                context_chunk_ids=[chunk["chunk_id"]], started=started,
-            )
+    if missing_procedure(q, context_chunks):
+        return _result(msg("no_data"), refused=True, retrieved=retrieved,
+                       context_chunk_ids=context_ids, started=started)
+    extracted = prefix_address(q, context_chunks) or explicit_fact(q, context_chunks)
+    if not extracted and education_followup:
+        extracted = scholarship_amount(q, context_chunks)
+    if extracted:
+        text, chunk = extracted
+        return _result(
+            text, sources=[_source(chunk)], retrieved=retrieved,
+            context_chunk_ids=[chunk["chunk_id"]], started=started,
+        )
 
     # --- генерация ---
     try:
         messages = llm.build_messages(
             q, context_chunks, rewritten or search_query, history=history, avoid_answer=avoid_answer,
         )
-        raw = llm.chat(messages, settings)
+        if topic != q:
+            messages[-1]["content"] += (
+                "\nОтдели общий вопрос от личной ситуации. Если есть общее правило, изложи его со ссылкой, "
+                "сохрани ограничения и отдельно укажи, что нельзя подтвердить для этого студента."
+            )
+        if housing_eligibility(q):
+            messages[-1]["content"] += (
+                "\nОпиши, кому и на какой период предоставляют место. Не смешивай общее право на место "
+                "с приоритетом заселения, льготами или тарифом. Сохрани условия для указанной категории."
+            )
+        raw = llm.chat(messages, settings, max_tokens=384)
         if _garbled(raw):
             # Qwen изредка смешивает алфавиты внутри слова («специaleducationalного»): одна повторная попытка
             # с нулевой температурой. Повторный дефект обрабатываем ниже.
-            retry = llm.chat(messages, settings, temperature=0.0)
+            retry = llm.chat(messages, settings, temperature=0.0, max_tokens=384)
             if not _garbled(retry):
                 raw = retry
     except llm.LLMError as exc:
@@ -290,6 +330,9 @@ def _rag(
         )
 
     kind, rest = llm.split_marker(raw)
+    if not kind and missing_deadline(q, raw):
+        return _result(msg("no_data"), refused=True, retrieved=retrieved,
+                       context_chunk_ids=context_ids, started=started)
     if kind == "off_topic":
         return _result(msg("off_topic"), refused=True, retrieved=retrieved, context_chunk_ids=context_ids, started=started)
     if kind == "no_data":
@@ -298,8 +341,9 @@ def _rag(
         text = msg("no_data")
         hint = llm.strip_citations(rest)
         if hint and not _garbled(hint) and valid_references(rest, context_chunks):
-            links = [_source(context_chunks[n - 1]) for n in llm.cited_numbers(rest, len(context_chunks))]
-            if links:
+            evidence = [context_chunks[n - 1] for n in llm.cited_numbers(rest, len(context_chunks))]
+            if grounded_hint(q, hint, evidence, context_chunks):
+                links = [_source(c) for c in evidence]
                 # Маркер скрыт от пользователя. Подсказка не должна выглядеть полным ответом.
                 text = hint if llm.classify(hint) == "no_data" else f"{text}\n\n{hint}"
                 lines = [f"• {s['title']} {s['url']}".rstrip() for s in _unique_by_url(links)]
@@ -309,12 +353,17 @@ def _rag(
     cited = llm.cited_numbers(raw, len(context_chunks))
     sources = [_source(context_chunks[n - 1]) for n in cited]
     text = llm.strip_citations(raw)
+    if topic != q and "заочн" in q.casefold():
+        text = qualify_background(text, [context_chunks[n - 1] for n in cited])
     if not cited and re.fullmatch(r"(?i)(?:уточните|подскажите|какую именно|какой именно)[^.!?0-9:]*[?]", text):
         return _result(text, retrieved=retrieved, context_chunk_ids=context_ids, started=started)
     if not cited or not valid_references(raw, context_chunks) or _looks_broken(text, context_chunks) or _garbled(raw):
         # Модель вернула заголовок источника или пустоту вместо ответа: показываем лучший фрагмент.
         # Без корректной ссылки показываем сам фрагмент, не приписывая ему слова модели.
         best = context_chunks[cited[0] - 1] if cited else context_chunks[0]
+        if unsupported_excerpt(q, best["text"]):
+            return _result(msg("no_data"), refused=True, retrieved=retrieved,
+                           context_chunk_ids=context_ids, started=started)
         text, sources = f"{msg('found_in_kb')}\n\n{best['text'].strip()}", [_source(best)]
     return _result(text, sources=sources, retrieved=retrieved, context_chunk_ids=context_ids, started=started)
 
@@ -382,7 +431,7 @@ def _cache_key(q: str) -> tuple[str, str, str, str]:
 
 def _answer_version() -> str:
     """Версия «база + модель»: закреплённый 👍 ответ действует, только пока она не сменилась."""
-    return f"standalone-v7|{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
+    return f"standalone-v10|{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
 
 
 def _cache_drop(q: str) -> None:
