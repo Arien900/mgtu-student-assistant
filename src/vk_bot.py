@@ -14,7 +14,6 @@ import logging
 import random
 import re
 import uuid
-from datetime import datetime, timezone
 import sys
 import threading
 import time
@@ -30,8 +29,7 @@ from src.dialogue import DialogueMemory
 from src.messages import msg
 
 API_URL = "https://api.vk.com/method/"
-VK_MESSAGE_LIMIT = 4096  # максимальная длина одного сообщения ВК
-SAFE_CHUNK = 4000        # режем с запасом
+SAFE_CHUNK = 4000        # запас до лимита ВК в 4096 символов
 LONGPOLL_WAIT = 25       # секунд ожидания событий на сервере ВК
 TYPING_INTERVAL = 5      # как часто продлевать «печатает», пока модель думает
 MAX_PER_PEER = 3  # больше вопросов в очереди от одного человека не принимаем (флуд)

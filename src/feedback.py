@@ -55,7 +55,7 @@ class QuestionStats:
 
     @property
     def liked(self) -> bool:
-        return self.up > 0 and self.up > self.down
+        return self.up > self.down
 
 
 class FeedbackStore:
