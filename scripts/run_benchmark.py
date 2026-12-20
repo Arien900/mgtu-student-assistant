@@ -97,13 +97,15 @@ def git_info(root: Path) -> dict[str, Any]:
     return info
 
 
-def choose_output_path(out_dir: Path, kb_version: str, date_str: str) -> Path:
-    """benchmark/results_<версия>_<дата>.csv; если занято - _2, _3, ... (правило 2: не перезаписывать)."""
+def choose_output_path(out_dir: Path, kb_version: str, date_str: str, *, stress_mode: str | None = None) -> Path:
+    """Выбрать свободное имя, включая все сопутствующие файлы прогона."""
     safe_version = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in kb_version) or "unknown"
-    stem = f"results_{safe_version}_{date_str}"
+    prefix = f"results_stress_{stress_mode}" if stress_mode else "results"
+    extensions = (".csv", ".json", ".md", ".partial.jsonl") if stress_mode else (".csv", ".json")
+    stem = f"{prefix}_{safe_version}_{date_str}"
     candidate = out_dir / f"{stem}.csv"
     n = 2
-    while candidate.exists() or candidate.with_suffix(".json").exists():
+    while any(candidate.with_suffix(ext).exists() for ext in extensions):
         candidate = out_dir / f"{stem}_{n}.csv"
         n += 1
     return candidate
@@ -129,22 +131,38 @@ def ordered_chunk_ids(retrieved: Any) -> list[str]:
 
 
 def bool_to_cell(value: Any) -> str:
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if value is None:
-        return ""
-    return str(value).strip().lower()
+    return "" if value is None else str(value).strip().lower()
 
 
-def call_answer(answer_fn, question: str) -> tuple[dict[str, Any], str | None]:
+def question_meta(qid: str, result: dict) -> dict[str, Any]:
+    """Общие поля JSON для основного и стресс-прогона."""
+    return {
+        "id": qid,
+        "retrieved": result.get("retrieved") or [],
+        "context_chunk_ids": result.get("context_chunk_ids") or [],
+        "sources": result.get("sources") or [],
+        "error": result.get("error"),
+        "kb_version": result.get("kb_version"),
+        "latency_ms": result.get("latency_ms"),
+    }
+
+
+def fill_result(row: dict, result: dict) -> None:
+    """При техническом сбое поле отказа остаётся пустым."""
+    row["retrieved_chunk_ids"] = ";".join(ordered_chunk_ids(result.get("retrieved")))
+    row["bot_answer"] = str(result.get("answer") or "")
+    row["refused"] = "" if result.get("error") else bool_to_cell(result.get("refused"))
+
+
+def call_answer(answer_fn, question: str) -> dict[str, Any]:
     """Вызвать answer() и поймать исключение, чтобы прогон не упал на одном вопросе."""
     try:
         result = answer_fn(question)
     except Exception as exc:  # noqa: BLE001 - любой сбой одного вопроса записываем и идём дальше
-        return {}, f"исключение answer(): {type(exc).__name__}: {exc}"
+        return {"error": f"исключение answer(): {type(exc).__name__}: {exc}"}
     if not isinstance(result, dict):
-        return {}, f"answer() вернул не dict, а {type(result).__name__}"
-    return result, None
+        return {"error": f"answer() вернул не dict, а {type(result).__name__}"}
+    return result
 
 
 def run(scenarios_path: Path, out_dir: Path, answer_fn=None, settings=None, *, smoke=False, progress=False) -> tuple[Path, Path, dict[str, Any]]:
@@ -195,16 +213,15 @@ def run(scenarios_path: Path, out_dir: Path, answer_fn=None, settings=None, *, s
             if key in row:
                 row[key] = ""
         with collect_times() as generation_times:
-            result, exc_text = call_answer(answer_fn, row.get("question", ""))
-        error = exc_text or result.get("error")
+            result = call_answer(answer_fn, row.get("question", ""))
+        error = result.get("error")
         if error:
             errors += 1
 
-        retrieved_ids = ordered_chunk_ids(result.get("retrieved"))
-        row["retrieved_chunk_ids"] = ";".join(retrieved_ids)
-        row["bot_answer"] = str(result.get("answer") or "")
-        # при сбое refused оставляем пустым: технический сбой - не отказ
-        row["refused"] = "" if error else bool_to_cell(result.get("refused"))
+        fill_result(row, result)
+        item = question_meta(row["id"], result)
+        item["generation_ms"] = round(sum(generation_times) / 1_000_000, 2) if generation_times else None
+        per_question.append(item)
         if progress:
             print(f"  {result.get('latency_ms')} мс, отказ={row['refused']}, ошибка={error or '-'}", flush=True)
             if smoke:
@@ -213,19 +230,6 @@ def run(scenarios_path: Path, out_dir: Path, answer_fn=None, settings=None, *, s
                 print("Критерий", row.get("reference_answer_or_criteria", ""), flush=True)
         if result.get("kb_version"):
             kb_versions_from_answer.add(str(result["kb_version"]))
-
-        per_question.append(
-            {
-                "id": row.get("id", ""),
-                "retrieved": result.get("retrieved") or [],
-                "context_chunk_ids": result.get("context_chunk_ids") or [],
-                "sources": result.get("sources") or [],
-                "error": error,
-                "kb_version": result.get("kb_version"),
-                "latency_ms": result.get("latency_ms"),
-                "generation_ms": round(sum(generation_times) / 1_000_000, 2) if generation_times else None,
-            }
-        )
 
     now = datetime.now().astimezone()
     out_dir.mkdir(parents=True, exist_ok=True)

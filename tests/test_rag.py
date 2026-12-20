@@ -405,6 +405,14 @@ def test_refusal_in_first_sentence_detected(refusal):
 
 # ---------- словарь сленга data/slang.csv ----------
 
+def test_slang_prefers_exact_then_longest_valid_prefix(monkeypatch):
+    monkeypatch.setattr(retriever, "SLANG", {"преп": "короткая", "препод": "длинная"})
+    monkeypatch.setattr(retriever, "SLANG_EXACT", {"препода": "точная"})
+    assert retriever.normalize_query("препода преподами") == "препода точная преподами длинная"
+    assert retriever.normalize_query("препарат преподобный") == "препарат преподобный"
+    assert retriever.normalize_query("преподский") == "преподский длинная"
+
+
 def test_slang_file_is_large_and_well_formed():
     import csv
 

@@ -18,6 +18,7 @@ import re
 import threading
 import time
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any
 
 from src import feedback
@@ -87,9 +88,12 @@ def _ambiguous_short_reply(question: str) -> str | None:
 def _resolve_education_followup(question: str, previous: str) -> str | None:
     """Если уточнён только уровень, сохранить предмет и тип вопроса."""
     followup = _EDUCATION_FOLLOWUP_RE.fullmatch(question)
-    if not followup or len(_EDUCATION_LEVEL_RE.findall(previous)) != 1:
+    if not followup:
         return None
-    return _EDUCATION_LEVEL_RE.sub("СПО" if followup["college"] else "ВО", previous)
+    level = "СПО" if followup["college"] else "ВО"
+    if len(_EDUCATION_LEVEL_RE.findall(previous)) == 1:
+        return _EDUCATION_LEVEL_RE.sub(level, previous)
+    return f"{previous} {level}" if stipend_query(previous) else None
 
 
 def _source(chunk: dict[str, Any]) -> dict[str, str]:
@@ -210,16 +214,15 @@ def _rag(
     extra_k: int = 0,
 ) -> dict[str, Any]:
     # --- поиск ---
-    retrieval_query = search_query or q
     top_k = settings.top_k + max(0, extra_k)
     try:
         index = retriever.get_index(settings)
         chunks = getattr(index, "chunks", [])
         if isinstance(index, retriever.Index):
             q = index.vocabulary.clean(q)
-            retrieval_query = index.vocabulary.clean(retrieval_query)
             if search_query:
-                search_query = retrieval_query
+                search_query = index.vocabulary.clean(search_query)
+        retrieval_query = search_query or q
         q = factual_subject(q)
         direct = staff.lookup(q, chunks)
         topic = subject(q)
@@ -240,18 +243,17 @@ def _rag(
         hits = index.search(retrieval_query, top_k, settings)
         clarification = _ambiguous_short_reply(subject(retrieval_query))
         if clarification:
-            retrieved = [h.as_retrieved() for h in hits]
-            return _result(clarification, retrieved=retrieved, started=started)
+            return _result(clarification, retrieved=[h.as_retrieved() for h in hits], started=started)
     except retriever.RetrievalError as exc:
         return _result(msg("error"), error=f"RetrievalError: {exc}", started=started)
     # Не подставляем случайную карточку из векторного поиска вместо
     # отсутствующего в справочнике человека.
     person = re.fullmatch(r"(?i)(?:а )?кто так(?:ой|ая) ([а-яё-]+)[?!. ]*", q)
     if person and not any(re.search(rf"(?i)\b{re.escape(person[1])}\b", c["text"]) for c in chunks):
-        return _result("В моей базе нет сведений об этом человеке. Если это сотрудник МГТУ, "
-                       "уточните ФИО и кафедру.", refused=True, retrieved=[h.as_retrieved() for h in hits],
-                       started=started)
-    limit = live_data_limit(q) or live_data_limit(retrieval_query)
+        limit = ("В моей базе нет сведений об этом человеке. Если это сотрудник МГТУ, "
+                 "уточните ФИО и кафедру.")
+    else:
+        limit = live_data_limit(q) or live_data_limit(retrieval_query)
     if limit:
         return _result(limit, refused=True, retrieved=[h.as_retrieved() for h in hits], started=started)
 
@@ -269,10 +271,10 @@ def _rag(
     retrieved = [h.as_retrieved() for h in hits]
 
     # --- порог: отказ без генерации ответа ---
-    context = [h for h in hits if h.score >= settings.relevance_threshold]
-    limit = live_data_limit(q, [h.chunk for h in context])
+    context = [h.chunk for h in hits if h.score >= settings.relevance_threshold]
+    limit = live_data_limit(q, context)
     if not limit and search_query and search_query != q:
-        limit = live_data_limit(search_query, [h.chunk for h in context])
+        limit = live_data_limit(search_query, context)
     if limit:
         return _result(limit, refused=True, retrieved=retrieved, started=started)
     if not context:
@@ -280,21 +282,18 @@ def _rag(
         # показать: «нет данных» или «я про учёбу в МГТУ». Для метрик оба случая - refused=true.
         kind = "no_data" if llm.is_on_topic(retrieval_query, settings) else "off_topic"
         return _result(msg(kind), refused=True, retrieved=retrieved, started=started)
-    context_chunks = _section_context(q, [h.chunk for h in context])
-    context_ids = [c["chunk_id"] for c in context_chunks]
+    context_chunks = _section_context(q, context)
+    respond = partial(_result, started=started, retrieved=retrieved,
+                      context_chunk_ids=[c["chunk_id"] for c in context_chunks])
 
     if missing_procedure(q, context_chunks):
-        return _result(msg("no_data"), refused=True, retrieved=retrieved,
-                       context_chunk_ids=context_ids, started=started)
+        return respond(msg("no_data"), refused=True)
     extracted = prefix_address(q, context_chunks) or explicit_fact(q, context_chunks)
     if not extracted and education_followup:
         extracted = scholarship_amount(q, context_chunks)
     if extracted:
         text, chunk = extracted
-        return _result(
-            text, sources=[_source(chunk)], retrieved=retrieved,
-            context_chunk_ids=[chunk["chunk_id"]], started=started,
-        )
+        return respond(text, sources=[_source(chunk)], context_chunk_ids=[chunk["chunk_id"]])
 
     # --- генерация ---
     try:
@@ -320,21 +319,13 @@ def _rag(
                 raw = retry
     except llm.LLMError as exc:
         best = context_chunks[0]
-        return _result(
-            _fallback_text(best),
-            sources=[_source(best)],
-            retrieved=retrieved,
-            context_chunk_ids=context_ids,
-            error=f"{type(exc).__name__}: {exc}",
-            started=started,
-        )
+        return respond(_fallback_text(best), sources=[_source(best)], error=f"{type(exc).__name__}: {exc}")
 
     kind, rest = llm.split_marker(raw)
     if not kind and missing_deadline(q, raw):
-        return _result(msg("no_data"), refused=True, retrieved=retrieved,
-                       context_chunk_ids=context_ids, started=started)
+        return respond(msg("no_data"), refused=True)
     if kind == "off_topic":
-        return _result(msg("off_topic"), refused=True, retrieved=retrieved, context_chunk_ids=context_ids, started=started)
+        return respond(msg("off_topic"), refused=True)
     if kind == "no_data":
         # Отказ по существу (п. 8 контракта): refused=true, sources пуст. Если модель нашла
         # связанные сведения («где посмотреть»), показываем их вместе со ссылкой прямо в тексте.
@@ -348,24 +339,23 @@ def _rag(
                 text = hint if llm.classify(hint) == "no_data" else f"{text}\n\n{hint}"
                 lines = [f"• {s['title']} {s['url']}".rstrip() for s in _unique_by_url(links)]
                 text += "\n\n" + msg("see_also") + "\n" + "\n".join(lines)
-        return _result(text, refused=True, retrieved=retrieved, context_chunk_ids=context_ids, started=started)
+        return respond(text, refused=True)
 
     cited = llm.cited_numbers(raw, len(context_chunks))
-    sources = [_source(context_chunks[n - 1]) for n in cited]
+    evidence = [context_chunks[n - 1] for n in cited]
     text = llm.strip_citations(raw)
     if topic != q and "заочн" in q.casefold():
-        text = qualify_background(text, [context_chunks[n - 1] for n in cited])
+        text = qualify_background(text, evidence)
     if not cited and re.fullmatch(r"(?i)(?:уточните|подскажите|какую именно|какой именно)[^.!?0-9:]*[?]", text):
-        return _result(text, retrieved=retrieved, context_chunk_ids=context_ids, started=started)
+        return respond(text)
     if not cited or not valid_references(raw, context_chunks) or _looks_broken(text, context_chunks) or _garbled(raw):
         # Модель вернула заголовок источника или пустоту вместо ответа: показываем лучший фрагмент.
         # Без корректной ссылки показываем сам фрагмент, не приписывая ему слова модели.
-        best = context_chunks[cited[0] - 1] if cited else context_chunks[0]
+        best = evidence[0] if evidence else context_chunks[0]
         if unsupported_excerpt(q, best["text"]):
-            return _result(msg("no_data"), refused=True, retrieved=retrieved,
-                           context_chunk_ids=context_ids, started=started)
-        text, sources = f"{msg('found_in_kb')}\n\n{best['text'].strip()}", [_source(best)]
-    return _result(text, sources=sources, retrieved=retrieved, context_chunk_ids=context_ids, started=started)
+            return respond(msg("no_data"), refused=True)
+        text, evidence = f"{msg('found_in_kb')}\n\n{best['text'].strip()}", [best]
+    return respond(text, sources=[_source(c) for c in evidence])
 
 
 _MIXED_SCRIPT_RE = re.compile(r"[а-яё][a-z]{2,}|[a-z]{2,}[а-яё]", re.IGNORECASE)
@@ -479,10 +469,6 @@ def answer_dialogue(question: str, history: list[dict[str, str]]) -> dict[str, A
     if history and (not previous or any(not _GREETING_RE.match(t) and t != q for t in previous)):
         if previous:
             resolved = _resolve_education_followup(q, previous[-1])
-            if not resolved and stipend_query(previous[-1]):
-                level = _EDUCATION_FOLLOWUP_RE.fullmatch(q)
-                if level:
-                    resolved = previous[-1] + (" СПО" if level["college"] else " ВО")
             if resolved:
                 return _answer_internal(q, history=history, resolved_question=resolved, started=started)
         try:
@@ -493,24 +479,21 @@ def answer_dialogue(question: str, history: list[dict[str, str]]) -> dict[str, A
 
     store = feedback.get_store(settings.log_dir)
     stats = store.stats(q)
-    if stats and stats.disliked:
-        # Прошлый ответ не помог: не отдаём его повторно, а генерируем заново с запасом контекста.
-        cached = _cache_get(q)
-        if cached is not None and (cached.get("answer") or "") not in stats.bad_answers:
-            return _served(q, cached, started, stats)
-        avoid = stats.bad_answers[-1] if stats.bad_answers else None
-        result = _answer_internal(q, started=started, avoid_answer=avoid, extra_k=FEEDBACK_EXTRA_K)
-        result["feedback_retry"] = True
-        _cache_put(q, result)
-        return result
     if stats and stats.liked:
         approved = store.approved(q, _answer_version())
         if approved is not None:
             return _served(q, approved, started, stats)
     cached = _cache_get(q)
-    if cached is not None:
+    retry = stats if stats and stats.disliked else None
+    if cached is not None and (not retry or (cached.get("answer") or "") not in retry.bad_answers):
         return _served(q, cached, started, stats)
-    result = _answer_internal(q, started=started)
+    if retry:
+        # Отвергнутый ответ не повторяем, расширяем контекст поиска.
+        avoid = retry.bad_answers[-1] if retry.bad_answers else None
+        result = _answer_internal(q, started=started, avoid_answer=avoid, extra_k=FEEDBACK_EXTRA_K)
+        result["feedback_retry"] = True
+    else:
+        result = _answer_internal(q, started=started)
     _cache_put(q, result)
     if stats and stats.liked:
         result["helpful_votes"] = stats.up

@@ -128,7 +128,6 @@ def _load_slang_file(path: Path = SLANG_FILE) -> int:
 
 
 SLANG_FILE_ENTRIES = _load_slang_file()
-_SLANG_PREFIXES = sorted(SLANG, key=len, reverse=True)
 # Однословные запросы слишком неоднозначны для обычного embedding-поиска.
 # Добавляем тематические термины для retrieval, но сам ответ не генерируем:
 # assistant.py попросит пользователя уточнить намерение.
@@ -147,13 +146,18 @@ _ENDINGS = {"", "а", "у", "ы", "е", "и", "я", "ю", "ь", "ой", "ей", 
             "ам", "ям", "ами", "ями", "ах", "ях", "ке", "ку", "ка", "ки"}
 
 
-def _slang_match(word: str, key: str) -> bool:
-    if not word.startswith(key):
-        return False
-    rest = word[len(key):]
-    if len(key) < 5:
-        return rest in _ENDINGS
-    return len(rest) <= 4
+def _slang_form(word: str) -> str | None:
+    if word in _SLANG_STOP:
+        return None
+    if word in SLANG_EXACT:
+        return SLANG_EXACT[word]
+    # Сначала самая длинная основа. Допустимое окончание занимает до четырёх букв.
+    for ending_length in range(min(5, len(word))):
+        cut = len(word) - ending_length
+        prefix = word[:cut]
+        if prefix in SLANG and (cut >= 5 or word[cut:] in _ENDINGS):
+            return SLANG[prefix]
+    return None
 
 
 def normalize_query(text: str) -> str:
@@ -167,19 +171,9 @@ def normalize_query(text: str) -> str:
     for word in words:
         out.append(word)
         low = word.lower()
-        if low in _SLANG_STOP:
-            continue
-        exact = SLANG_EXACT.get(low)
-        if exact is not None:
-            if exact.lower() != low:
-                out.append(exact)
-            continue
-        for prefix in _SLANG_PREFIXES:
-            if _slang_match(low, prefix):
-                norm = SLANG[prefix]
-                if norm.lower() != low:
-                    out.append(norm)
-                break
+        norm = _slang_form(low)
+        if norm and norm.lower() != low:
+            out.append(norm)
     low_text = " ".join(w.lower() for w in words)
     for phrase, norm in SLANG_PHRASES.items():
         if f" {phrase} " in f" {low_text} " and norm.lower() not in low_text:
@@ -287,7 +281,6 @@ class Index:
         self.vocabulary = Vocabulary(chunks, SLANG.keys() | SLANG_EXACT.keys())
         self.vectors = vectors
         self.source_hash = source_hash
-        self.by_id = {c["chunk_id"]: c for c in chunks}
 
     @classmethod
     def build(cls, cfg: Settings = settings, path: Path = CHUNKS_FILE, cache_dir: Path = INDEX_DIR) -> "Index":
