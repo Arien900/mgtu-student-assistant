@@ -27,7 +27,7 @@ from src.query import factual_subject, housing_eligibility, staff_listing, subje
 from src.messages import msg
 from src.grounding import (
     grounded_hint, live_data_limit, missing_deadline, prefix_address, scholarship_amount, stipend_overview, stipend_query,
-    explicit_fact, missing_procedure, unsupported_excerpt, valid_references,
+    explicit_fact, missing_procedure, qualify_background, unsupported_excerpt, valid_references,
 )
 
 _GREETING_RE = re.compile(
@@ -353,6 +353,8 @@ def _rag(
     cited = llm.cited_numbers(raw, len(context_chunks))
     sources = [_source(context_chunks[n - 1]) for n in cited]
     text = llm.strip_citations(raw)
+    if topic != q and "заочн" in q.casefold():
+        text = qualify_background(text, [context_chunks[n - 1] for n in cited])
     if not cited and re.fullmatch(r"(?i)(?:уточните|подскажите|какую именно|какой именно)[^.!?0-9:]*[?]", text):
         return _result(text, retrieved=retrieved, context_chunk_ids=context_ids, started=started)
     if not cited or not valid_references(raw, context_chunks) or _looks_broken(text, context_chunks) or _garbled(raw):
@@ -429,7 +431,7 @@ def _cache_key(q: str) -> tuple[str, str, str, str]:
 
 def _answer_version() -> str:
     """Версия «база + модель»: закреплённый 👍 ответ действует, только пока она не сменилась."""
-    return f"standalone-v9|{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
+    return f"standalone-v10|{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
 
 
 def _cache_drop(q: str) -> None:

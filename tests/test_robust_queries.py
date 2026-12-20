@@ -161,3 +161,29 @@ def test_unrelated_date_does_not_confirm_deadline():
 def test_exam_slang_is_personal_only_when_asking_for_own_date():
     assert live_data_limit("Когда у меня экзы по истории?")
     assert not live_data_limit("Где посмотреть расписание на экзы?")
+
+
+def test_site_is_bound_to_named_entry():
+    from src.grounding import explicit_fact
+    card = {"text": "Клуб «Парус» (sail.example.ru); студия «Свет» (light.example.ru)"}
+    assert "light.example.ru" in explicit_fact("Какой сайт у «Свет»?", [card])[0]
+    assert not explicit_fact("Какой сайт у «Маяк»?", [card])
+
+
+def test_practice_location_uses_activity_not_department_name():
+    from src.grounding import explicit_fact
+    office = {"text": "Кафедра биологии. Практика."}
+    site = {"text": "На базе в парке проходят биологическую практику."}
+    assert explicit_fact("Где проходит биологическая практика?", [office, site]) == (site["text"], site)
+
+
+def test_matching_table_label_outranks_other_examples():
+    vocab = Vocabulary([{"text": "«9-» — школа."}, {"text": "«8-» — клуб."}], [])
+    assert vocab.bonuses("Какой префикс 8-?", [0.59, 0.53]) == {1: 0.12}
+
+
+def test_general_rule_cannot_establish_eligibility():
+    from src.grounding import qualify_background
+    text = "Заявки принимаются в мае. Для заочников срок тот же."
+    assert "не подтверждена" in qualify_background(text, [{"text": "Подайте заявку в мае."}])
+    assert qualify_background(text, [{"text": "В мае, включая заочников."}]) == text

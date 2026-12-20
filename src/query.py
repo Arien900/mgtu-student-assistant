@@ -36,7 +36,8 @@ def factual_subject(text: str) -> str:
     topic = subject(text)
     if topic != text and re.search(
         r"(?i)\b(?:телефон|адрес|сайт|кабинет|улице|кбк|находится|расположен\w*|"
-        r"заведует|должность|существует|есть ли в|названы в|перечислены в)\b", topic
+        r"заведует|должность|существует|есть ли в|названы в|перечислены в|где дирекция|"
+        r"с какого возраста|указан для)\b", topic
     ) and not re.search(r"(?i)\b(?:мне|мо[йяеи]|положен\w*|заявлен\w*|право|получить|подать)\b", topic):
         return topic
     return text
@@ -151,6 +152,10 @@ class Vocabulary:
         # отдельные примеры. Используем только явно подписанные значения.
         q = _key(query)
         patterns = []
+        # Явная метка строки таблицы важнее соседних примеров с другими кодами.
+        for label in re.findall(r"(?<![\w-])\d+-(?!\w)", q):
+            if "префикс" in q:
+                patterns.append(rf"«{re.escape(label)}»\s*—")
         count = re.search(r"\bсколько\s+([а-я]{5,})\b", q)
         if count:
             patterns.append(r"\b\d+\s+" + count[1][:5])

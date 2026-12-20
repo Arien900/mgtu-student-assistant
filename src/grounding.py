@@ -158,11 +158,41 @@ def unsupported_excerpt(question: str, passage: str) -> bool:
     return False
 
 
+def qualify_background(text: str, evidence: list[dict]) -> str:
+    """Не распространять общее правило на форму обучения без явного основания."""
+    if any("заочн" in _literal(c["text"]) for c in evidence):
+        return text
+    parts = re.split(r"(?<=[.!?])\s+(?=[А-ЯЁ])", text)
+    if len(parts) > 1 and not re.search(r"(?i)\bзаочн", parts[0]):
+        for i, part in enumerate(parts[1:], 1):
+            if re.match(r"(?i)(?:для )?заочн", part):
+                return " ".join(parts[:i]) + " Для заочной формы применимость правила не подтверждена."
+    return text
+
+
 def explicit_fact(question: str, chunks: list[dict]) -> tuple[str, dict] | None:
     """Цитируем однозначную инструкцию или условие без соседних льгот и тарифов."""
     from src.query import housing_eligibility
 
     q = _literal(question)
+    if re.search(r"\b(?:какой сайт|адрес сайта|где сайт|ссылка на сайт)\b", q):
+        names = re.findall(r'«([^»]+)»', q)
+        if len(names) == 1:
+            sites = [(url, c) for c in chunks for item in c["text"].split(";")
+                     if f"«{names[0]}»" in _literal(item)
+                     for url in re.findall(r"(?<![@\w.-])(?:https?://)?[\w.-]+\.ru\b", item)]
+            if len(sites) == 1:
+                url, source = sites[0]
+                return f"В справочнике для «{names[0]}» указан сайт {url}.", source
+    location = re.search(r"\bгде (?:проходит|проводится) ([а-я]{6,}) практик", q)
+    if location:
+        # Упоминание специальности в названии кафедры не устанавливает место практики.
+        candidates = [c for c in chunks if re.search(
+            rf"(?:проход|провод)\w* [^.!?]{{0,55}}\b{location[1][:-2]}\w*[^.!?]{{0,40}}\bпрактик",
+            _literal(c["text"]),
+        )]
+        if len(candidates) == 1:
+            return candidates[0]["text"].strip(), candidates[0]
     if re.search(r"\b(?:и как|а также|сколько|почему|срок|документ|телефон|плат|почт|вайфай|wi-fi)", q):
         return None
     if housing_eligibility(q) and not re.search(r"\b(?:сирот|инвалид|иностран|семейн|льгот|местн)", q):
