@@ -76,6 +76,7 @@ class Vocabulary:
     def __init__(self, chunks, slang):
         self.words = {_key(w) for w in [*_COMMON, *slang]}
         self.postings = defaultdict(set)
+        self.families = defaultdict(set)
         self.details = []
         for i, chunk in enumerate(chunks):
             text = chunk["text"]
@@ -83,6 +84,8 @@ class Vocabulary:
             self.words.update(_key(w) for w in _WORD.findall(text) if w.islower())
             for term in _terms(text):
                 self.postings[term].add(i)
+            for word in re.findall(r"[а-яёА-ЯЁ]{6,}", text):
+                self.families[_key(word)[:6]].add(i)
 
     def correct(self, match: re.Match) -> str:
         word = match[0]
@@ -115,7 +118,7 @@ class Vocabulary:
 
         for term in _terms(query) - _GENERIC:
             ids = self.postings.get(term, ())
-            if represented(term) or not 1 <= len(ids) <= 4:
+            if represented(term) or not ids or len(self.families[term[:6]]) > 4:
                 continue
             for i in ids:
                 if scores[i] >= 0.35:

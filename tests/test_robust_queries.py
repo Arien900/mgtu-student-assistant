@@ -94,3 +94,20 @@ def test_request_with_study_background_and_rate(monkeypatch, fake_ollama):
     reply = assistant.answer("Я заочница. Какой размер социальной стипендии для СПО?")
     assert "510" in reply["answer"] and "810" not in reply["answer"]
     assert "уточнить" in reply["answer"] and not fake_ollama.chat_calls
+
+
+def test_hint_does_not_transfer_another_services_application_channel():
+    from src.grounding import grounded_hint
+
+    travel = {"text": "Для компенсации проезда обратитесь в бухгалтерию."}
+    identity = {"text": "Для замены студенческого билета обратитесь в деканат."}
+    mixed = "Для компенсации проезда обратитесь в деканат."
+    assert not grounded_hint("Когда принимают заявления?", mixed, [identity], [travel, identity])
+    assert grounded_hint("Когда принимают заявления?", travel["text"], [travel], [travel, identity])
+
+
+def test_common_inflections_do_not_gain_rare_word_bonus():
+    texts = ["Сведения в справке.", "Печать справки.", "Получить справку.",
+             "Потеря справки.", "Плата за справку.", "Вход в здание."]
+    vocab = Vocabulary([{"text": text} for text in texts], [])
+    assert not vocab.bonuses("Где найти справки?", [0.55] * 5 + [0.57])

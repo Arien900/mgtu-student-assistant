@@ -168,6 +168,24 @@ def missing_deadline(question: str, answer: str) -> bool:
     ))
 
 
+def grounded_hint(question: str, hint: str, cited: list[dict], context: list[dict]) -> bool:
+    """Не переносить условия из соседней карточки в совет после отказа.
+
+    Ищем пары значимых слов, появившиеся только в непроцитированном фрагменте.
+    Предлоги и окончания не влияют на сопоставление.
+    """
+    def pairs(text):
+        stems = [w[:5] for w in re.findall(r"[а-я]{5,}", _literal(text))]
+        return set(zip(stems, stems[1:]))
+
+    if not cited:
+        return False
+    unsupported = pairs(hint) - pairs(question)
+    for source in cited:
+        unsupported.difference_update(pairs(source["text"]))
+    return not any(unsupported & pairs(c["text"]) for c in context if c not in cited)
+
+
 def valid_references(text: str, chunks: list[dict[str, Any]]) -> bool:
     """Проверить индексы, URL, цифры и явно заявленные названия в кавычках."""
     refs = _CITE.findall(text)

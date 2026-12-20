@@ -26,7 +26,7 @@ from src.config import settings
 from src.query import housing_eligibility, staff_listing, subject
 from src.messages import msg
 from src.grounding import (
-    live_data_limit, missing_deadline, prefix_address, scholarship_amount, stipend_overview, stipend_query,
+    grounded_hint, live_data_limit, missing_deadline, prefix_address, scholarship_amount, stipend_overview, stipend_query,
     unsupported_excerpt, valid_references,
 )
 
@@ -337,8 +337,9 @@ def _rag(
         text = msg("no_data")
         hint = llm.strip_citations(rest)
         if hint and not _garbled(hint) and valid_references(rest, context_chunks):
-            links = [_source(context_chunks[n - 1]) for n in llm.cited_numbers(rest, len(context_chunks))]
-            if links:
+            evidence = [context_chunks[n - 1] for n in llm.cited_numbers(rest, len(context_chunks))]
+            if grounded_hint(q, hint, evidence, context_chunks):
+                links = [_source(c) for c in evidence]
                 # Маркер скрыт от пользователя. Подсказка не должна выглядеть полным ответом.
                 text = hint if llm.classify(hint) == "no_data" else f"{text}\n\n{hint}"
                 lines = [f"• {s['title']} {s['url']}".rstrip() for s in _unique_by_url(links)]
