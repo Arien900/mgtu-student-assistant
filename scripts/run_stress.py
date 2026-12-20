@@ -28,8 +28,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import csv
-import io
 import json
 import sys
 import time
@@ -43,10 +41,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.run_benchmark import (  # noqa: E402 - путь добавлен выше
-    bool_to_cell,
     call_answer,
+    choose_output_path,
+    fill_result,
     git_info,
     ordered_chunk_ids,
+    question_meta,
     read_csv,
     write_csv,
 )
@@ -91,15 +91,6 @@ def retrieval_answer_fn(settings) -> Callable[[str], dict[str, Any]]:
     return fn
 
 
-def choose_path(out_dir: Path, mode: str, kb_version: str, date_str: str) -> Path:
-    safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in kb_version) or "unknown"
-    stem = f"results_stress_{mode}_{safe}_{date_str}"
-    cand, n = out_dir / f"{stem}.csv", 2
-    while any(cand.with_suffix(ext).exists() for ext in (".csv", ".json", ".md", ".partial.jsonl")):
-        cand, n = out_dir / f"{stem}_{n}.csv", n + 1
-    return cand
-
-
 def latest_partial(out_dir: Path, mode: str) -> Path | None:
     parts = sorted(out_dir.glob(f"results_stress_{mode}_*.partial.jsonl"), key=lambda p: p.stat().st_mtime)
     return parts[-1] if parts else None
@@ -112,7 +103,7 @@ def fingerprint(set_path: Path, mode: str, settings, sample: int, limit: int) ->
               "max_question_chars")
     files = [ROOT / "data/processed/chunks.jsonl", ROOT / "data/slang.csv", ROOT / "data/staff_directory.json",
              Path(getattr(settings, "messages_file", ROOT / "config/messages.yaml")),
-             *sorted((ROOT / "src").glob("*.py")), Path(__file__)]
+             *sorted((ROOT / "src").glob("*.py")), Path(__file__), ROOT / "scripts/run_benchmark.py"]
     return {
         "mode": mode, "sample": sample, "limit": limit,
         "set_sha256": hashlib.sha256(set_path.read_bytes()).hexdigest(),
@@ -171,19 +162,16 @@ def summarize(rows: list[dict[str, str]], per_q: dict[str, dict[str, Any]], k: i
                 continue
             if q.get("latency_ms") is not None:
                 b["lat"].append(q["latency_ms"])
-            if row.get("in_kb") == "yes":
-                b["yes"] += 1
-                if expected:
-                    b["hit"] += 1 if rank else 0
-                    b["rr"] += 1 / rank if rank else 0
-                if refused is not None and not q.get("error"):
-                    b["known_yes"] += 1
-                    b["refused_yes"] += 1 if refused else 0
-            elif row.get("in_kb") == "no":
-                b["no"] += 1
-                if refused is not None and not q.get("error"):
-                    b["known_no"] += 1
-                    b["refused_no"] += 1 if refused else 0
+            label = row.get("in_kb")
+            if label not in ("yes", "no"):
+                continue
+            b[label] += 1
+            if label == "yes" and rank:
+                b["hit"] += 1
+                b["rr"] += 1 / rank
+            if refused is not None:
+                b[f"known_{label}"] += 1
+                b[f"refused_{label}"] += int(bool(refused))
         if not q.get("error") and row.get("in_kb") == "yes" and expected and not rank:
             misses.append((row["id"], row["question"], ";".join(got[:3])))
     return {"groups": groups, "misses": misses}
@@ -262,8 +250,8 @@ def run(set_path: Path, out_dir: Path, mode: str, sample: int, limit: int, resum
             print(f"Продолжаю прогон: {partial.name}, уже готово {len(done)}")
     else:
         done = {}
-        csv_path = choose_path(out_dir, mode, settings.kb_version, started_at.strftime("%Y-%m-%d"))
-        partial = Path(str(csv_path)[:-4] + ".partial.jsonl")
+        csv_path = choose_output_path(out_dir, settings.kb_version, started_at.strftime("%Y-%m-%d"), stress_mode=mode)
+        partial = csv_path.with_suffix(".partial.jsonl")
 
     if any(csv_path.with_suffix(ext).exists() for ext in (".csv", ".json", ".md")):
         raise ValueError("Результат уже существует. Запустите без --resume.")
@@ -285,18 +273,10 @@ def run(set_path: Path, out_dir: Path, mode: str, sample: int, limit: int, resum
     with partial.open("a", encoding="utf-8") as fh:
         try:
             for n, row in enumerate(todo, 1):
-                result, exc_text = call_answer(answer_fn, row.get("question", ""))
-                item = {
-                    "id": row["id"],
-                    "retrieved": result.get("retrieved") or [],
-                    "answer": str(result.get("answer") or ""),
-                    "refused": None if (exc_text or result.get("error")) else bool(result.get("refused")),
-                    "context_chunk_ids": result.get("context_chunk_ids") or [],
-                    "sources": result.get("sources") or [],
-                    "error": exc_text or result.get("error"),
-                    "kb_version": result.get("kb_version"),
-                    "latency_ms": result.get("latency_ms"),
-                }
+                result = call_answer(answer_fn, row.get("question", ""))
+                item = question_meta(row["id"], result)
+                item["answer"] = str(result.get("answer") or "")
+                item["refused"] = None if item["error"] else bool(result.get("refused"))
                 done[row["id"]] = item
                 fh.write(json.dumps(item, ensure_ascii=False) + "\n")
                 fh.flush()
@@ -309,10 +289,7 @@ def run(set_path: Path, out_dir: Path, mode: str, sample: int, limit: int, resum
             raise
 
     for row in rows:
-        item = done.get(row["id"], {})
-        row["retrieved_chunk_ids"] = ";".join(ordered_chunk_ids(item.get("retrieved")))
-        row["bot_answer"] = item.get("answer", "")
-        row["refused"] = "" if item.get("error") else bool_to_cell(item.get("refused"))
+        fill_result(row, done[row["id"]])
 
     meta: dict[str, Any] = {
         "results_file": csv_path.name,
@@ -330,9 +307,8 @@ def run(set_path: Path, out_dir: Path, mode: str, sample: int, limit: int, resum
         **git_info(ROOT),
         "questions_count": len(rows),
         "scenarios_count": len(rows),
-        "errors_count": sum(1 for r in rows if done.get(r["id"], {}).get("error")),
-        "questions": [{"id": r["id"], **{k: v for k, v in done.get(r["id"], {}).items() if k not in {"id", "answer"}}}
-                      for r in rows],
+        "errors_count": sum(1 for r in rows if done[r["id"]].get("error")),
+        "questions": [{k: v for k, v in done[r["id"]].items() if k != "answer"} for r in rows],
     }
     if fingerprint(set_path, mode, settings, sample, limit) != signature:
         raise ValueError("Данные или код изменились во время прогона. Повторите без --resume.")

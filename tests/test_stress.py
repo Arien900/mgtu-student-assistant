@@ -108,6 +108,14 @@ def test_run_writes_csv_json_md(tmp_path):
     assert not list(tmp_path.glob("*.partial.jsonl"))
 
 
+def test_new_run_preserves_existing_reports_and_checkpoints(tmp_path):
+    stem = "results_stress_full_vtest_2026-01-01"
+    for suffix in (".partial.jsonl", "_2.md", "_3.json", "_4.csv"):
+        (tmp_path / (stem + suffix)).touch()
+    path = run_stress.choose_output_path(tmp_path, "vtest", "2026-01-01", stress_mode="full")
+    assert path.name == stem + "_5.csv"
+
+
 def test_resume_skips_done_questions(tmp_path):
     set_path = tmp_path / "set.csv"
     _write_set(set_path)
