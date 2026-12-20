@@ -111,3 +111,53 @@ def test_common_inflections_do_not_gain_rare_word_bonus():
              "Потеря справки.", "Плата за справку.", "Вход в здание."]
     vocab = Vocabulary([{"text": text} for text in texts], [])
     assert not vocab.bonuses("Где найти справки?", [0.55] * 5 + [0.57])
+
+
+def test_background_only_removed_for_directory_queries():
+    from src.query import factual_subject
+    assert factual_subject("Я студентка. Где находится деканат?") == "Где находится деканат?"
+    personal = "Я заочница. В какой кабинет мне подать заявление?"
+    assert factual_subject(personal) == personal
+
+
+def test_reordered_full_name_bonus_not_just_surname():
+    vocab = Vocabulary([{"text": "Иван Сергеевич Луговой — лектор."},
+                        {"text": "Олег Сергеевич Луговой — преподаватель."}], [])
+    assert vocab.bonuses("Кто такой Луговой Иван Сергеевич?", [0.46, 0.53]) == {0: 0.14}
+
+
+def test_directory_card_requires_matching_service():
+    from src.grounding import explicit_fact
+    card = {"text": "Типография. Адрес: Мира, 10, каб. 54."}
+    assert explicit_fact("В каком кабинете типография?", [card]) == (card["text"], card)
+    assert not explicit_fact("В каком кабинете бухгалтерия?", [card])
+    assert not explicit_fact("В каком кабинете типография?", [card, card])
+
+
+def test_password_recovery_requires_matching_portal():
+    from src.grounding import explicit_fact
+    card = {"text": "Для восстановления доступа к порталу обратитесь в службу поддержки."}
+    assert explicit_fact("Потерял пароль портала", [card]) == (card["text"], card)
+    assert not explicit_fact("Потерял пароль от почты", [card])
+
+
+def test_housing_rights_do_not_mix_with_priority():
+    from src.grounding import explicit_fact
+    rule = {"text": "В общежитии места предоставляются слушателям на период занятий."}
+    priority = {"text": "Льготы в общежитии предоставляются отдельным категориям."}
+    assert explicit_fact("Кому положено общежитие?", [priority, rule]) == (rule["text"], rule)
+    assert not explicit_fact("Кому положено бесплатное общежитие?", [priority, rule])
+
+
+def test_unrelated_date_does_not_confirm_deadline():
+    from src.grounding import missing_procedure, missing_deadline
+    q = "Какие документы и сроки для участия в конкурсе рисунков?"
+    assert missing_procedure(q, [{"text": "Конкурс рисунков."}, {"text": "Приказ от 12.05.2024"}])
+    assert not missing_procedure(q, [{"text": "На конкурс подайте документы до 18 мая."}])
+    assert missing_deadline("Дедлайн подачи?", "Есть форма. Нет сведений о дедлайне.")
+    assert missing_procedure("Как записаться и какие документы нужны?", [{"text": "Есть хор."}])
+
+
+def test_exam_slang_is_personal_only_when_asking_for_own_date():
+    assert live_data_limit("Когда у меня экзы по истории?")
+    assert not live_data_limit("Где посмотреть расписание на экзы?")

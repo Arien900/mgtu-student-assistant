@@ -23,11 +23,11 @@ from typing import Any
 from src import feedback
 from src import llm, retriever, staff
 from src.config import settings
-from src.query import housing_eligibility, staff_listing, subject
+from src.query import factual_subject, housing_eligibility, staff_listing, subject
 from src.messages import msg
 from src.grounding import (
     grounded_hint, live_data_limit, missing_deadline, prefix_address, scholarship_amount, stipend_overview, stipend_query,
-    unsupported_excerpt, valid_references,
+    explicit_fact, missing_procedure, unsupported_excerpt, valid_references,
 )
 
 _GREETING_RE = re.compile(
@@ -220,6 +220,7 @@ def _rag(
             retrieval_query = index.vocabulary.clean(retrieval_query)
             if search_query:
                 search_query = retrieval_query
+        q = factual_subject(q)
         direct = staff.lookup(q, chunks)
         topic = subject(q)
         if not direct and stipend_query(topic):
@@ -282,7 +283,10 @@ def _rag(
     context_chunks = _section_context(q, [h.chunk for h in context])
     context_ids = [c["chunk_id"] for c in context_chunks]
 
-    extracted = prefix_address(q, context_chunks)
+    if missing_procedure(q, context_chunks):
+        return _result(msg("no_data"), refused=True, retrieved=retrieved,
+                       context_chunk_ids=context_ids, started=started)
+    extracted = prefix_address(q, context_chunks) or explicit_fact(q, context_chunks)
     if not extracted and education_followup:
         extracted = scholarship_amount(q, context_chunks)
     if extracted:
@@ -425,7 +429,7 @@ def _cache_key(q: str) -> tuple[str, str, str, str]:
 
 def _answer_version() -> str:
     """Версия «база + модель»: закреплённый 👍 ответ действует, только пока она не сменилась."""
-    return f"standalone-v8|{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
+    return f"standalone-v9|{settings.kb_version}|{retriever.current_kb_hash()[:16]}|{settings.llm_model}"
 
 
 def _cache_drop(q: str) -> None:

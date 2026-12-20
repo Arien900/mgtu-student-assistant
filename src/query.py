@@ -31,6 +31,17 @@ def subject(text: str) -> str:
     return _BACKGROUND.sub("", text) or text
 
 
+def factual_subject(text: str) -> str:
+    """Представление не меняет адрес, состав подразделения и другие справочные факты."""
+    topic = subject(text)
+    if topic != text and re.search(
+        r"(?i)\b(?:телефон|адрес|сайт|кабинет|улице|кбк|находится|расположен\w*|"
+        r"заведует|должность|существует|есть ли в|названы в|перечислены в)\b", topic
+    ) and not re.search(r"(?i)\b(?:мне|мо[йяеи]|положен\w*|заявлен\w*|право|получить|подать)\b", topic):
+        return topic
+    return text
+
+
 _ALIASES = {
     "скока": "сколько", "скоко": "сколько", "доки": "документы",
     "повышку": "повышенную стипендию", "академ": "академический отпуск",
@@ -112,6 +123,12 @@ class Vocabulary:
         if not scores:
             return bonus
         best = max(range(len(scores)), key=scores.__getitem__)
+        # ФИО в документах встречается в обоих порядках.
+        for name in re.findall(r"\b[А-ЯЁ][а-яё-]+ [А-ЯЁ][а-яё-]+ [А-ЯЁ][а-яё-]+\b", query):
+            a, b, c = _key(name).split()
+            for i, text in enumerate(self.details):
+                if scores[i] >= 0.35 and re.search(rf"\b(?:{a} {b} {c}|{b} {c} {a})\b", text):
+                    bonus[i] = 0.14
 
         def represented(term: str) -> bool:
             return term[:6] in self.details[best]

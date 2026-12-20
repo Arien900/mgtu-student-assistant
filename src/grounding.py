@@ -115,7 +115,7 @@ def live_data_limit(question: str, chunks: list[dict[str, Any]] | None = None) -
                    for c in chunks for s in [c["text"].casefold().replace("ё", "е")]):
             return ("В моей базе нет подтверждённых сведений о заменах и переносах занятий. "
                     "Уточните изменения в дирекции института или деканате.")
-    if (_CLASS.search(q) or re.search(r"\bэкзамен\w*", q)) and _PERSONAL.search(q):
+    if (_CLASS.search(q) or re.search(r"\b(?:экзамен\w*|экз[ыа]?)\b", q)) and _PERSONAL.search(q):
         if re.search(r"\b(?:во сколько|когда|сколько пар|какие пары|какая пара|какой парой)\b", q) and not re.search(
             r"\b(?:где|посмотреть|узнать|смотреть|проверить|найти)\b", q
         ):
@@ -158,12 +158,60 @@ def unsupported_excerpt(question: str, passage: str) -> bool:
     return False
 
 
+def explicit_fact(question: str, chunks: list[dict]) -> tuple[str, dict] | None:
+    """Цитируем однозначную инструкцию или условие без соседних льгот и тарифов."""
+    from src.query import housing_eligibility
+
+    q = _literal(question)
+    if re.search(r"\b(?:и как|а также|сколько|почему|срок|документ|телефон|плат|почт|вайфай|wi-fi)", q):
+        return None
+    if housing_eligibility(q) and not re.search(r"\b(?:сирот|инвалид|иностран|семейн|льгот|местн)", q):
+        pattern = r"мест\w* предоставля\w+[^.!?]+на период"
+        topic = "общежити"
+    elif "портал" in q and "парол" in q and re.search(r"\b(?:забыл|потерял|утерян)", q):
+        pattern = r"восстановлени\w* доступа[^.!?]+обрат"
+        topic = "портал"
+    elif re.search(r"\b(?:аудитори|кабинет)", q) and not re.search(r"\d|расписан|занят|работает", q):
+        # Ищем самостоятельную адресную карточку по названию службы.
+        terms = {w[:7] for w in re.findall(r"[а-я]{8,}", q)
+                 if not w.startswith(("аудитори", "кабинет", "наход", "располож", "подскаж", "универс"))}
+        cards = [c for c in chunks if any(_literal(c["text"]).startswith(t) for t in terms)
+                 and re.search(r"адрес:[^;]*\b(?:ауд|каб)\.?\s*\d", _literal(c["text"]))]
+        if len(cards) == 1:
+            return cards[0]["text"].strip(), cards[0]
+        return None
+    else:
+        return None
+    found = [c for c in chunks if topic in _literal(c["text"]) and re.search(pattern, _literal(c["text"]))]
+    if len(found) == 1:
+        return found[0]["text"].strip(), found[0]
+    return None
+
+
+def missing_procedure(question: str, chunks: list[dict]) -> bool:
+    """Для составного запроса о подаче нужны подтверждения обоих условий."""
+    q = _literal(question)
+    if "документ" not in q:
+        return False
+    deadline = re.search(r"\b(?:срок|дедлайн)", q)
+    registration = re.search(r"\b(?:записаться|зарегистрироваться)", q)
+    if not (deadline or registration):
+        return False
+    evidence = " ".join(_literal(c["text"]) for c in chunks)
+    if "конкурс" in q:
+        evidence = " ".join(_literal(c["text"]) for c in chunks if "конкурс" in _literal(c["text"]))
+    if deadline and not re.search(r"\b(?:срок|дат[ауые]|до \d|дней|дня|недел|месяц|ежегодно|\d{1,2}\.\d{2})", evidence):
+        return True
+    return bool(registration and not re.search(r"\b(?:записаться|запись|регистраци|регистриру|заполн)", evidence))
+
+
 def missing_deadline(question: str, answer: str) -> bool:
     """Модель иногда сообщает о пропущенном сроке только после общей вводной фразы."""
     if not re.search(r"\b(?:срок|дат[ауые]|дедлайн)\w*", _literal(question)):
         return False
     return bool(re.search(
-        r"\b(?:срок\w*|дат[ауы])\b[^.!?]{0,60}\b(?:не указаны?|не приведены?|отсутствуют|нет)\b",
+        r"\b(?:срок\w*|дат[ауы]|дедлайн\w*)\b[^.!?]{0,60}\b(?:не указаны?|не приведены?|отсутствуют|нет)\b"
+        r"|\bнет (?:сведений|информации|данных)\b[^.!?]{0,60}\b(?:срок|дат[аеыу]|дедлайн)",
         _literal(answer),
     ))
 
